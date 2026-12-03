@@ -117,15 +117,24 @@ async function firebaseStore() {
       await fs.setDoc(fs.doc(db, "photos", moveId), {
         data: dataUrl, createdBy: uid, createdAt: fs.serverTimestamp(),
       });
-      photoCache.set(moveId, Promise.resolve(dataUrl));
+      photoCache.set(moveId, Promise.resolve({ data: dataUrl, createdBy: uid }));
     },
-    getPhoto(moveId) {
+    // { data, createdBy } or null
+    getPhotoInfo(moveId) {
       if (!photoCache.has(moveId)) {
         photoCache.set(moveId, fs.getDoc(fs.doc(db, "photos", moveId))
-          .then((d) => (d.exists() ? d.data().data : null))
+          .then((d) => (d.exists() ? { data: d.data().data, createdBy: d.data().createdBy } : null))
           .catch(() => { photoCache.delete(moveId); return null; }));
       }
       return photoCache.get(moveId);
+    },
+    async getPhoto(moveId) {
+      return (await this.getPhotoInfo(moveId))?.data || null;
+    },
+    // Sets/clears the move's "has a photo" flag (allowed for any member by the rules,
+    // but only when it matches whether the photo really exists).
+    async setPhotoFlag(moveId, on) {
+      await fs.updateDoc(fs.doc(db, "moves", moveId), { photo: on });
     },
     async deletePhoto(moveId) {
       await fs.deleteDoc(fs.doc(db, "photos", moveId));
@@ -238,6 +247,13 @@ function demoStore() {
     },
     async getPhoto(mid) {
       try { return localStorage.getItem(PKEY + mid); } catch { return null; }
+    },
+    async getPhotoInfo(mid) {
+      const data = await this.getPhoto(mid);
+      return data ? { data, createdBy: "demo-user" } : null;
+    },
+    async setPhotoFlag(mid, on) {
+      await this.updateMove(mid, { photo: on });
     },
     async deletePhoto(mid) {
       try { localStorage.removeItem(PKEY + mid); } catch {}

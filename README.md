@@ -114,7 +114,7 @@ Each phone or browser joins once and is remembered after that.
 - **Add a photo (optional):** tap 📷 to take or choose a picture. The app shrinks it to about 100–400 KB before uploading, so photos fit on the free plan. Photos appear in the History list, on the map pins, at the top of the page for Tinsel's current yard, and in the replay. Tap any photo to see it full size.
 - It warns you about rule problems, such as an **instant steal-back** or a time after the deadline.
 - **Map:** numbered pins show each stop in order, the 🐄 pin shows where Tinsel is now, and the dashed arrows show the route. Use **⏮ / ⏭** to step backward and forward one move at a time; a card under the map shows that move's yard, thief, time, note and photo. Press **▶** to play the journey automatically. It picks up from wherever you stepped to, and starts over from the beginning if you're on the latest move. You can also drag the slider.
-- **History:** every move, newest first, with how long each yard held Tinsel. You can delete your own entries to fix mistakes.
+- **History:** every move, newest first, with how long each yard held Tinsel. You can delete your own entries to fix mistakes. Tap **📷 Add photo** on any move that doesn't have a photo yet to attach one, even if someone else logged it. The person who logged the move, the person who uploaded the photo, and admins also get **🔄 Replace photo** and **Remove photo**.
 - **Standings:** total time each yard has held Tinsel, plus a leaderboard of top thieves.
 - **After 9:00 AM on Dec 26** the app names the winner, and new entries are blocked by both the app and the database rules.
 
@@ -127,7 +127,7 @@ Each phone or browser joins once and is remembered after that.
 - **Cost:** Spark is free and has no billing attached. Its daily limits (about 50,000 reads and 20,000 writes per day) are far more than a neighborhood will use.
 
 ### About photo storage
-Firebase's file storage service (Cloud Storage) now requires the paid Blaze plan. To keep you on the free plan, photos are shrunk on the phone and saved in Firestore, one document per photo in a `photos` collection. The free plan includes 1 GB of Firestore storage, enough for thousands of photos. Only the person who logged a steal, or an admin, can add a photo to it, and only before the deadline (admins can add photos any time).
+Firebase's file storage service (Cloud Storage) now requires the paid Blaze plan. To keep you on the free plan, photos are shrunk on the phone and saved in Firestore, one document per photo in a `photos` collection. The free plan includes 1 GB of Firestore storage, enough for thousands of photos. Any player can add a photo to a move that doesn't have one yet. Only the uploader, the person who logged the move, or an admin can replace or remove it. Players can add photos until the deadline; admins can add them any time.
 
 ## Troubleshooting
 
@@ -138,7 +138,7 @@ Firebase's file storage service (Cloud Storage) now requires the paid Blaze plan
 | Join fails with `auth/operation-not-allowed` | Anonymous sign-in isn't enabled (Step 1.3). |
 | Join fails with `auth/unauthorized-domain` | Add your `github.io` domain (Step 4). |
 | "Missing or insufficient permissions" | The rules from `firestore.rules` weren't published, or the game deadline has passed. |
-| Photo won't upload ("Permission denied") | Publish the latest `firestore.rules`. Players can only add photos to moves they logged themselves. |
+| Photo won't upload ("Permission denied") | Publish the latest `firestore.rules`. Or someone else added a photo to that move a moment before you. |
 | "Couldn't read that image" | Some computers can't open iPhone HEIC files. Use a JPG or PNG, or upload from the phone itself (phones convert automatically). |
 | Site shows a 404 | Wait two minutes. Make sure `index.html` is at the top level of the repo and Pages is set to `main` / root. |
 | *Find address* can't find the house | Drop the pin by tapping the map instead. Free address lookup is less precise for new streets. |

@@ -93,6 +93,7 @@ function start() {
   initTabs();
   initMap();
   initLogDialog();
+  initHistoryPhotos();
   store.subscribe((data, err) => {
     if (err) { console.error(err); toast("Connection problem: " + err.message); return; }
     state = data;
@@ -330,12 +331,14 @@ function renderHistory(tl) {
         <div class="line2">${m.type === "start" ? "Game kickoff" : `Stolen by <b>${esc(m.thief)}</b>`} · ${fmtWhen(m.at)}</div>
         <div class="line3">${m.current && !gameOver() ? `<span class="pill">Holding now · ${fmtDur(m.held)}</span>` : `Held ${fmtDur(m.held)}`}</div>
         ${m.note ? `<p class="note">“${esc(m.note)}”</p>` : ""}
+        ${photoActions(m)}
       </div>
       ${m.photo ? `<button type="button" class="ph ph-loading hist-ph" data-open-photo="${esc(m.id)}" aria-label="View photo"><img data-photo="${esc(m.id)}" alt="Photo for move #${m.n}" loading="lazy" /></button>` : ""}
       ${canDelete ? `<button class="del" data-del="${esc(m.id)}" title="Delete this entry" aria-label="Delete entry #${m.n}">✕</button>` : ""}
     </li>`;
   }).join("");
   fillPhotos(el, store);
+  revealPhotoManagers(el);
   el.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = async () => {
       if (b.dataset.armed) {
@@ -347,6 +350,105 @@ function renderHistory(tl) {
       }
     };
   });
+}
+
+// ------------------------------------------------------------ history photos
+// One persistent hidden file input, so a re-render while the picker is open can't lose the choice.
+const uploading = new Set();
+let photoTarget = null;
+
+const canAddPhotos = () => store.isAdmin || !gameOver();
+// Replace/remove: admins, the person who logged the move, or (checked after loading) the uploader.
+const canManagePhoto = (m) => store.isAdmin || m.createdBy === store.uid;
+
+function photoActions(m) {
+  if (uploading.has(m.id)) return `<div class="hist-actions"><span class="uploading">⏳ Uploading photo…</span></div>`;
+  if (!m.photo) {
+    return canAddPhotos()
+      ? `<div class="hist-actions"><button type="button" class="chip" data-add-photo="${esc(m.id)}">📷 Add photo</button></div>` : "";
+  }
+  if (!canAddPhotos() && !store.isAdmin) return "";
+  return `<div class="hist-actions ph-manage" data-manage="${esc(m.id)}" ${canManagePhoto(m) ? "" : "hidden"}>
+      <button type="button" class="chip" data-add-photo="${esc(m.id)}">🔄 Replace photo</button>
+      <button type="button" class="chip chip-del" data-del-photo="${esc(m.id)}">Remove photo</button>
+    </div>`;
+}
+
+// Show replace/remove to the person who uploaded the photo, once we know who that was.
+function revealPhotoManagers(root) {
+  root.querySelectorAll(".ph-manage[hidden]").forEach(async (el) => {
+    const info = await store.getPhotoInfo(el.dataset.manage);
+    if (info && info.createdBy === store.uid) el.hidden = false;
+  });
+}
+
+function initHistoryPhotos() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.hidden = true;
+  document.body.appendChild(input);
+
+  $("#history").addEventListener("click", (e) => {
+    const add = e.target.closest("[data-add-photo]");
+    if (add) {
+      photoTarget = add.dataset.addPhoto;
+      input.value = "";
+      input.click();
+      return;
+    }
+    const del = e.target.closest("[data-del-photo]");
+    if (del) {
+      if (!del.dataset.armed) {
+        del.dataset.armed = "1"; del.textContent = "Tap again to remove"; del.classList.add("armed");
+        setTimeout(() => { if (del.isConnected) { delete del.dataset.armed; del.textContent = "Remove photo"; del.classList.remove("armed"); } }, 3000);
+        return;
+      }
+      removeRowPhoto(del.dataset.delPhoto);
+    }
+  });
+
+  input.onchange = async () => {
+    const file = input.files[0];
+    const id = photoTarget;
+    photoTarget = null;
+    if (!file || !id) return;
+    const m = state.moves.find((x) => x.id === id);
+    if (!m) return;
+    uploading.add(id);
+    renderHistory(timeline());
+    try {
+      const data = await compressImage(file);
+      await store.setPhoto(id, data);
+      if (!m.photo) await store.setPhotoFlag(id, true);
+      m.photo = true;
+      toast("Photo added 📷");
+    } catch (err) {
+      console.error(err);
+      toast(String(err.code || "").includes("permission")
+        ? "Not allowed — someone may have just added a photo, or the game is over."
+        : "Couldn't add photo: " + err.message);
+    } finally {
+      uploading.delete(id);
+      // force every copy of this photo on the page to reload
+      document.querySelectorAll(`img[data-photo="${CSS.escape(id)}"]`).forEach((i) => delete i.dataset.loaded);
+      render();
+      fillPhotos(document.body, store);
+    }
+  };
+}
+
+async function removeRowPhoto(id) {
+  try {
+    await store.deletePhoto(id);
+    await store.setPhotoFlag(id, false);
+    const m = state.moves.find((x) => x.id === id);
+    if (m) m.photo = false;
+    toast("Photo removed");
+    render();
+  } catch (err) {
+    toast("Couldn't remove photo: " + (err.message || err));
+  }
 }
 
 // ------------------------------------------------------------ standings

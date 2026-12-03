@@ -230,3 +230,11 @@ dialog h2 { color: var(--red); font-size: 1.4rem; }
   .replay input[type=range] { order: 3; flex-basis: 100%; }
   .slider-label { margin-left: auto; }
 }
+
+/* history row photo actions */
+.hist-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { padding: 5px 11px; font-size: .82rem; border-radius: 999px; border: 1.5px solid var(--line); background: #fff; color: var(--green); }
+.chip:hover { border-color: var(--green); }
+.chip-del { color: var(--muted); }
+.chip-del.armed { background: var(--red); border-color: var(--red); color: #fff; }
+.uploading { font-size: .85rem; color: var(--muted); font-weight: 700; }

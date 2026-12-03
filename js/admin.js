@@ -226,7 +226,7 @@ function wirePhotoCell(cell, m) {
     try {
       const data = await compressImage(file);
       await store.setPhoto(m.id, data);
-      if (!m.photo) await store.updateMove(m.id, { photo: true });
+      if (!m.photo) await store.setPhotoFlag(m.id, true);
       redraw(true);
       toast("Photo saved");
     } catch (err) { toast("Couldn't save photo: " + errMsg(err)); }
@@ -235,7 +235,7 @@ function wirePhotoCell(cell, m) {
   const del = $(".ph-del", cell);
   if (del) del.onclick = (e) => confirmDelete(e.currentTarget, async () => {
     await store.deletePhoto(m.id);
-    await store.updateMove(m.id, { photo: false });
+    await store.setPhotoFlag(m.id, false);
     redraw(false);
     toast("Photo removed");
   });

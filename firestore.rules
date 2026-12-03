@@ -79,23 +79,35 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid;
       // You can delete your own entries (typos); admins can delete anything.
       allow delete: if isAdmin() || (isMember() && resource.data.createdBy == request.auth.uid);
-      allow update: if isAdmin();
+      // Admins can edit anything. Members may only flip the `photo` flag, and only so it
+      // matches whether photos/{id} actually exists.
+      allow update: if isAdmin() || (isMember()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo'])
+        && ((request.resource.data.photo == true && exists(/databases/$(db)/documents/photos/$(id)))
+            || (request.resource.data.photo == false && !exists(/databases/$(db)/documents/photos/$(id)))));
     }
 
     // One photo per move, stored as a small JPEG data URL (the app shrinks photos first).
-    // Document ID = the move's ID. Only the person who logged the move (or an admin) can add one.
+    // Document ID = the move's ID.
+    //  * Any member can ADD a photo to a move that doesn't have one yet (before the deadline).
+    //  * The photo's uploader, the person who logged the move, or an admin can REPLACE or REMOVE it.
     match /photos/{moveId} {
       function ownsMove() {
         return get(/databases/$(db)/documents/moves/$(moveId)).data.createdBy == request.auth.uid;
       }
+      function validPhoto() {
+        return request.resource.data.keys().hasOnly(['data', 'createdBy', 'createdAt'])
+          && request.resource.data.data is string
+          && request.resource.data.data.size() < 950000
+          && request.resource.data.createdBy == request.auth.uid;
+      }
       allow read: if isMember();
-      allow create, update: if isMember()
-        && (isAdmin() || (request.time < gameEnd() && ownsMove()))
-        && request.resource.data.keys().hasOnly(['data', 'createdBy', 'createdAt'])
-        && request.resource.data.data is string
-        && request.resource.data.data.size() < 950000
-        && request.resource.data.createdBy == request.auth.uid;
-      allow delete: if isAdmin() || (isMember() && resource.data.createdBy == request.auth.uid);
+      allow create: if isMember() && gameOpen() && validPhoto()
+        && exists(/databases/$(db)/documents/moves/$(moveId));
+      allow update: if isMember() && gameOpen() && validPhoto()
+        && (isAdmin() || resource.data.createdBy == request.auth.uid || ownsMove());
+      allow delete: if isMember()
+        && (isAdmin() || resource.data.createdBy == request.auth.uid || ownsMove());
     }
   }
 }
