@@ -67,6 +67,11 @@
           <label class="wide">Note
             <input name="note" maxlength="500" placeholder="Optional" />
           </label>
+          <div class="add-photo">
+            <span class="field-label">Photo <span class="muted">(optional)</span></span>
+            <label class="photo-pick small-pick" id="addPick"><input name="photo" type="file" accept="image/*" /><span>📷 Choose photo</span></label>
+            <div class="photo-preview" id="addPreview" hidden><img alt="Selected photo" /><button type="button" id="addPhotoRemove">Remove</button></div>
+          </div>
           <button class="primary" type="submit">➕ Add steal</button>
         </div>
         <p class="muted small">Need a yard that isn't listed? Add it on the <b>Yards</b> tab first.</p>
@@ -79,7 +84,7 @@
         </div>
         <div class="rows moves-rows">
           <div class="row-head">
-            <span>#</span><span>Type</span><span>Yard</span><span>Stolen by</span><span>When</span><span>Note</span><span></span>
+            <span>#</span><span>Type</span><span>Yard</span><span>Stolen by</span><span>When</span><span>Note</span><span>Photo</span><span></span>
           </div>
           <div id="moveRows"></div>
         </div>

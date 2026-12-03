@@ -52,7 +52,7 @@
 
   <!-- Main app -->
   <main id="app" hidden>
-    <section class="hero card" id="hero"></section>
+    <section class="hero card" id="hero"><div id="heroText"></div><div id="heroPhoto"></div></section>
 
     <button class="primary big log-btn" id="btnLog" type="button">🐄 Log a steal</button>
 
@@ -67,11 +67,16 @@
       <div class="card map-card">
         <div id="map" aria-label="Map of Tinsel's travels"></div>
         <div class="replay">
-          <button id="btnPlay" type="button" aria-label="Replay Tinsel's journey">▶</button>
-          <input id="slider" type="range" min="0" max="0" value="0" aria-label="Step through time" />
+          <div class="replay-btns">
+            <button id="btnBack" type="button" class="step" aria-label="Previous stop" title="Previous stop">⏮</button>
+            <button id="btnPlay" type="button" aria-label="Replay Tinsel's journey" title="Play">▶</button>
+            <button id="btnFwd" type="button" class="step" aria-label="Next stop" title="Next stop">⏭</button>
+          </div>
+          <input id="slider" type="range" min="1" max="1" value="1" aria-label="Step through time" />
           <span id="sliderLabel" class="slider-label">Now</span>
         </div>
-        <p class="hint">Drag the slider or press ▶ to watch Tinsel's journey over time. Numbers show the order of each stop.</p>
+        <div id="stepInfo" class="step-info"></div>
+        <p class="hint">Press ⏮ / ⏭ to step through each move, ▶ to play the whole journey, or drag the slider. Numbers show the order of each stop.</p>
       </div>
     </section>
 
@@ -149,6 +154,18 @@
       <label>Notes <span class="muted">(optional)</span>
         <textarea id="fNote" maxlength="500" rows="2" placeholder="How'd it go down?"></textarea>
       </label>
+
+      <div class="photo-field">
+        <span class="field-label">Photo <span class="muted">(optional)</span></span>
+        <label class="photo-pick" id="photoPick">
+          <input id="fPhoto" type="file" accept="image/*" />
+          <span>📷 Add a photo of Tinsel in their yard</span>
+        </label>
+        <div class="photo-preview" id="photoPreview" hidden>
+          <img id="photoImg" alt="Selected photo" />
+          <button type="button" id="btnPhotoRemove">Remove photo</button>
+        </div>
+      </div>
 
       <p id="warn" class="warn" role="status"></p>
       <p id="fErr" class="err" role="alert"></p>

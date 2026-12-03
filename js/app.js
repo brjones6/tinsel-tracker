@@ -1,5 +1,6 @@
 import { GAME } from "./config.js";
 import { createStore, isDemo } from "./store.js";
+import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
 
 // ------------------------------------------------------------ helpers
 const $ = (s) => document.querySelector(s);
@@ -127,10 +128,19 @@ function render() {
 }
 
 function renderHero(tl) {
-  const hero = $("#hero");
+  const hero = $("#heroText");
+  const box = $("#hero");
+  const photoFor = (m) => {
+    const shown = $("#heroPhoto img")?.dataset.photo;
+    if (m && m.photo && shown === m.id) return;
+    $("#heroPhoto").innerHTML = m && m.photo
+      ? `<button type="button" class="ph ph-loading hero-ph" data-open-photo="${esc(m.id)}" aria-label="View photo"><img data-photo="${esc(m.id)}" alt="Tinsel at ${esc(m.householdName)}" /></button>` : "";
+    fillPhotos($("#heroPhoto"), store);
+  };
   if (!tl.length) {
     hero.innerHTML = `<p class="eyebrow">Where's ${COW}?</p><h2>Not placed yet</h2>
       <p>Log the starting yard to kick off the game.</p>`;
+    photoFor(null);
     return;
   }
   if (gameOver()) {
@@ -138,11 +148,13 @@ function renderHero(tl) {
     hero.innerHTML = `<p class="eyebrow">Game over</p>
       <h2>🏆 ${esc(final.householdName)} wins!</h2>
       <p>${COW} was in their yard at 9:00 AM on December 26th. Merry Christmas, cow thieves! 🎄</p>`;
-    hero.classList.add("winner");
+    box.classList.add("winner");
+    photoFor(final);
     return;
   }
   const cur = tl[tl.length - 1];
-  hero.classList.remove("winner");
+  box.classList.remove("winner");
+  photoFor(cur);
   hero.innerHTML = `<p class="eyebrow">${COW} is currently at</p>
     <h2><span class="dot" style="background:${color(cur.householdId)}"></span>${esc(cur.householdName)}</h2>
     <p>${cur.type === "start" ? "Starting yard" : `Stolen by <b>${esc(cur.thief)}</b>`} · ${fmtWhen(cur.at)}</p>
@@ -162,22 +174,41 @@ function initMap() {
   const slider = $("#slider");
   slider.oninput = () => {
     stopReplay();
-    const v = +slider.value;
-    replayStep = v >= +slider.max ? null : v;
-    renderMap(timeline());
+    goToStep(+slider.value);
   };
   $("#btnPlay").onclick = () => (replayTimer ? stopReplay() : playReplay());
+  $("#btnBack").onclick = () => { stopReplay(); stepBy(-1); };
+  $("#btnFwd").onclick = () => { stopReplay(); stepBy(1); };
+  wirePhotoClicks($("#stepInfo"), store, captionFor);
+  map.on("popupopen", (e) => fillPhotos(e.popup.getElement(), store));
+  wirePhotoClicks($("#map"), store, captionFor);
+}
+
+// replayStep: null = "Now" (everything shown); otherwise show stops 1..replayStep
+const currentStep = (n) => (replayStep == null ? n : Math.min(replayStep, n));
+function goToStep(step, follow = true) {
+  const n = timeline().length;
+  if (!n) return;
+  step = Math.max(1, Math.min(step, n));
+  replayStep = step >= n ? null : step;
+  renderMap(timeline(), follow);
+}
+function stepBy(d) {
+  const n = timeline().length;
+  if (n) goToStep(currentStep(n) + d);
 }
 
 function playReplay() {
-  const tl = timeline();
-  if (tl.length < 2) return;
-  replayStep = 1;
+  const n = timeline().length;
+  if (n < 2) return;
+  // Continue from where you stepped to, or start over from the beginning.
+  if (replayStep == null || replayStep >= n) replayStep = 1;
   $("#btnPlay").textContent = "⏸";
-  renderMap(tl);
+  renderMap(timeline(), true);
   replayTimer = setInterval(() => {
+    const total = timeline().length;
     replayStep++;
-    if (replayStep >= tl.length) { replayStep = null; stopReplay(); }
+    if (replayStep >= total) { replayStep = null; stopReplay(); }
     renderMap(timeline(), true);
   }, 1300);
 }
@@ -187,12 +218,39 @@ function stopReplay() {
   $("#btnPlay").textContent = "▶";
 }
 
+function captionFor(id) {
+  const m = state.moves.find((x) => x.id === id);
+  if (!m) return "";
+  return `${m.householdName} · ${m.type === "start" ? "Starting yard" : "stolen by " + m.thief} · ${fmtWhen(m.at)}`;
+}
+
+function renderStepInfo(tl, upto) {
+  const el = $("#stepInfo");
+  const m = tl[upto - 1];
+  if (!m) { el.innerHTML = ""; return; }
+  $("#btnBack").disabled = upto <= 1;
+  $("#btnFwd").disabled = replayStep == null;
+  el.innerHTML = `
+    ${m.photo ? `<button type="button" class="ph ph-loading step-ph" data-open-photo="${esc(m.id)}" aria-label="View photo"><img data-photo="${esc(m.id)}" alt="" /></button>` : ""}
+    <div>
+      <div class="step-title"><span class="step-n" style="background:${color(m.householdId)}">#${m.n}</span>
+        ${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${esc(m.householdName)}</b>${replayStep == null ? ' <span class="pill">Now</span>' : ""}</div>
+      <div class="muted">${m.type === "start" ? "Game kickoff" : `Stolen by <b>${esc(m.thief)}</b>`} · ${fmtWhen(m.at)} · held ${fmtDur(m.held)}</div>
+      ${m.note ? `<div class="step-note">“${esc(m.note)}”</div>` : ""}
+    </div>`;
+  fillPhotos(el, store);
+}
+
 function renderMap(tl, follow = false) {
   if (!map) return;
   const slider = $("#slider");
   slider.max = Math.max(tl.length, 1);
-  const upto = replayStep == null ? tl.length : Math.min(replayStep, tl.length);
-  slider.value = replayStep == null ? slider.max : upto;
+  if (replayStep != null && replayStep >= tl.length) replayStep = null;
+  const upto = currentStep(tl.length);
+  slider.value = Math.max(upto, 1);
+  renderStepInfo(tl, upto);
+  if (!tl.length) { $("#btnBack").disabled = $("#btnFwd").disabled = $("#btnPlay").disabled = true; }
+  else $("#btnPlay").disabled = tl.length < 2;
   const shown = tl.slice(0, upto);
   const last = shown[shown.length - 1];
   $("#sliderLabel").textContent = !tl.length ? "No moves yet"
@@ -238,7 +296,8 @@ function renderMap(tl, follow = false) {
       icon: L.divIcon({ className: "", html, iconSize: [w, isCur ? 46 : 26], iconAnchor: [w / 2, isCur ? 40 : 13] }),
     }).addTo(layer);
     mk.bindPopup(`<b>${esc(v0.householdName)}</b>${isCur ? ` <span class="pill">${COW} is here</span>` : ""}
-      <ul class="pop">${visits.map((v) => `<li>#${v.n} · ${fmtWhen(v.at)}<br><small>${v.type === "start" ? "Starting yard" : "Stolen by " + esc(v.thief)} · held ${fmtDur(v.held)}</small></li>`).join("")}</ul>`);
+      <ul class="pop">${visits.map((v) => `<li>#${v.n} · ${fmtWhen(v.at)}<br><small>${v.type === "start" ? "Starting yard" : "Stolen by " + esc(v.thief)} · held ${fmtDur(v.held)}</small>
+        ${v.photo ? `<button type="button" class="ph ph-loading pop-ph" data-open-photo="${esc(v.id)}" aria-label="View photo"><img data-photo="${esc(v.id)}" alt="" /></button>` : ""}</li>`).join("")}</ul>`);
   });
 
   if (follow && last) {
@@ -272,9 +331,11 @@ function renderHistory(tl) {
         <div class="line3">${m.current && !gameOver() ? `<span class="pill">Holding now · ${fmtDur(m.held)}</span>` : `Held ${fmtDur(m.held)}`}</div>
         ${m.note ? `<p class="note">“${esc(m.note)}”</p>` : ""}
       </div>
+      ${m.photo ? `<button type="button" class="ph ph-loading hist-ph" data-open-photo="${esc(m.id)}" aria-label="View photo"><img data-photo="${esc(m.id)}" alt="Photo for move #${m.n}" loading="lazy" /></button>` : ""}
       ${canDelete ? `<button class="del" data-del="${esc(m.id)}" title="Delete this entry" aria-label="Delete entry #${m.n}">✕</button>` : ""}
     </li>`;
   }).join("");
+  fillPhotos(el, store);
   el.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = async () => {
       if (b.dataset.armed) {
@@ -316,7 +377,9 @@ function renderBoard(tl) {
 }
 
 // ------------------------------------------------------------ tabs
+let historyWired = false;
 function initTabs() {
+  if (!historyWired) { historyWired = true; wirePhotoClicks($("#history"), store, captionFor); wirePhotoClicks($("#heroPhoto"), store, captionFor); }
   $$(".tabs [data-tab]").forEach((b) => {
     b.onclick = () => {
       $$(".tabs [data-tab]").forEach((x) => x.setAttribute("aria-selected", x === b));
@@ -338,6 +401,7 @@ function tickCountdown() {
 
 // ------------------------------------------------------------ log dialog
 let pickMap, pickMarker, picked = null;
+let photoData = null;
 
 function initLogDialog() {
   const dlg = $("#logDlg");
@@ -349,6 +413,25 @@ function initLogDialog() {
   $("#btnGeocode").onclick = geocode;
   $("#btnGps").onclick = useGps;
   $("#logForm").onsubmit = onSave;
+  $("#fPhoto").onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    $("#photoPick span").textContent = "Shrinking photo…";
+    try {
+      photoData = await compressImage(file);
+      $("#photoImg").src = photoData;
+      $("#photoPreview").hidden = false;
+      $("#photoPick").hidden = true;
+      $("#fErr").textContent = "";
+    } catch (err) {
+      photoData = null;
+      $("#fErr").textContent = err.message;
+    } finally {
+      $("#photoPick span").textContent = "📷 Add a photo of Tinsel in their yard";
+      e.target.value = "";
+    }
+  };
+  $("#btnPhotoRemove").onclick = clearPhoto;
 }
 
 function openLog() {
@@ -357,6 +440,7 @@ function openLog() {
   form.reset();
   $("#fErr").textContent = "";
   picked = null;
+  clearPhoto();
   form.querySelector(`input[value="${tl.length ? "steal" : "start"}"]`).checked = true;
   const opts = [...state.households].sort((a, b) => a.name.localeCompare(b.name))
     .map((h) => `<option value="${esc(h.id)}">${esc(h.name)}${h.address ? " — " + esc(h.address) : ""}</option>`);
@@ -367,6 +451,13 @@ function openLog() {
   onTypeChange();
   $("#logDlg").showModal();
   onHouseChange();
+}
+
+function clearPhoto() {
+  photoData = null;
+  $("#photoImg").removeAttribute("src");
+  $("#photoPreview").hidden = true;
+  $("#photoPick").hidden = false;
 }
 
 function onTypeChange() {
@@ -468,7 +559,8 @@ async function onSave(e) {
     } else {
       h = state.households.find((x) => x.id === hid);
     }
-    await store.addMove({ type, householdId: hid, householdName: h.name, lat: h.lat, lng: h.lng, thief, note, at });
+    $("#btnSave").textContent = photoData ? "Uploading…" : "Saving…";
+    await store.addMove({ type, householdId: hid, householdName: h.name, lat: h.lat, lng: h.lng, thief, note, at, photoData });
     $("#logDlg").close();
     replayStep = null;
     toast(type === "start" ? `${COW} is in play! 🎄` : `Moo! ${COW} is now at ${h.name} 🐄`);
@@ -479,5 +571,6 @@ async function onSave(e) {
       : "Couldn't save: " + e2.message;
   } finally {
     $("#btnSave").disabled = false;
+    $("#btnSave").textContent = "Save";
   }
 }

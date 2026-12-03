@@ -16,6 +16,8 @@ css/styles.css        styling
 js/config.js          ← YOU EDIT THIS: Firebase settings, game end time, map center
 js/store.js           database code (Firebase, or demo mode)
 js/app.js             app logic, map, history, standings
+js/photos.js          photo shrinking + full-screen photo viewer
+admin.html, js/admin.js, css/admin.css   the admin page
 assets/rules-poster.jpg
 firestore.rules       ← paste into Firebase (security rules)
 .nojekyll             tells GitHub Pages to serve files as they are
@@ -89,7 +91,7 @@ YOUR-GITHUB-USERNAME.github.io
 
 Admins see a **⚙️ Admin page** link at the bottom of the tracker. You can also open `https://YOUR-GITHUB-USERNAME.github.io/tinsel-tracker/admin.html` directly. Anyone who isn't an admin gets an "Admins only" message, and the database rules block them as well.
 
-- **Steals:** add a steal for any yard and time, including ones in the past or after the deadline. Every move appears in an editable table: change the type, yard, thief, time or note, then press **Save** on that row. Rows with unsaved changes are highlighted. To delete a row, tap 🗑 twice. Use the filter box to find a move by yard, thief or note.
+- **Steals:** add a steal for any yard and time, including ones in the past or after the deadline, with an optional photo. In the **Photo** column of the table, use **📷 Add** to attach a photo to any move, 🔄 to replace it, or ✕ (tap twice) to remove it. Photo changes save right away; you don't need to press Save. Every move appears in an editable table: change the type, yard, thief, time or note, then press **Save** on that row. Rows with unsaved changes are highlighted. To delete a row, tap 🗑 twice. Use the filter box to find a move by yard, thief or note.
 - **Yards:** a map shows every yard. Drag a pin to move a yard, or click an empty spot to place a new one. You can also edit a yard's name, address and coordinates in the table. Renaming or moving a yard updates every steal that points to it. You can only delete a yard once no steals use it.
 - **Players:** shows everyone who has joined. You can **Make admin**, **Remove admin**, or **Remove** a player. A removed player has to rejoin with the code.
 - **Backup:** download the moves as a spreadsheet (.csv) or everything as a .json file.
@@ -109,8 +111,9 @@ Each phone or browser joins once and is remembered after that.
 ## How it works
 
 - **Log a steal** → choose the yard Tinsel is in now (or add a new yard: type the address and tap *Find address*, use *My location*, or tap the map), plus who stole him and when. The first entry should be **Starting yard**.
+- **Add a photo (optional):** tap 📷 to take or choose a picture. The app shrinks it to about 100–400 KB before uploading, so photos fit on the free plan. Photos appear in the History list, on the map pins, at the top of the page for Tinsel's current yard, and in the replay. Tap any photo to see it full size.
 - It warns you about rule problems, such as an **instant steal-back** or a time after the deadline.
-- **Map:** numbered pins show each stop in order, the 🐄 pin shows where Tinsel is now, and the dashed arrows show the route. Press **▶** or drag the slider to replay the journey.
+- **Map:** numbered pins show each stop in order, the 🐄 pin shows where Tinsel is now, and the dashed arrows show the route. Use **⏮ / ⏭** to step backward and forward one move at a time; a card under the map shows that move's yard, thief, time, note and photo. Press **▶** to play the journey automatically. It picks up from wherever you stepped to, and starts over from the beginning if you're on the latest move. You can also drag the slider.
 - **History:** every move, newest first, with how long each yard held Tinsel. You can delete your own entries to fix mistakes.
 - **Standings:** total time each yard has held Tinsel, plus a leaderboard of top thieves.
 - **After 9:00 AM on Dec 26** the app names the winner, and new entries are blocked by both the app and the database rules.
@@ -123,6 +126,9 @@ Each phone or browser joins once and is remembered after that.
 - **Remove someone:** delete their document from `members`.
 - **Cost:** Spark is free and has no billing attached. Its daily limits (about 50,000 reads and 20,000 writes per day) are far more than a neighborhood will use.
 
+### About photo storage
+Firebase's file storage service (Cloud Storage) now requires the paid Blaze plan. To keep you on the free plan, photos are shrunk on the phone and saved in Firestore, one document per photo in a `photos` collection. The free plan includes 1 GB of Firestore storage, enough for thousands of photos. Only the person who logged a steal, or an admin, can add a photo to it, and only before the deadline (admins can add photos any time).
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -132,6 +138,8 @@ Each phone or browser joins once and is remembered after that.
 | Join fails with `auth/operation-not-allowed` | Anonymous sign-in isn't enabled (Step 1.3). |
 | Join fails with `auth/unauthorized-domain` | Add your `github.io` domain (Step 4). |
 | "Missing or insufficient permissions" | The rules from `firestore.rules` weren't published, or the game deadline has passed. |
+| Photo won't upload ("Permission denied") | Publish the latest `firestore.rules`. Players can only add photos to moves they logged themselves. |
+| "Couldn't read that image" | Some computers can't open iPhone HEIC files. Use a JPG or PNG, or upload from the phone itself (phones convert automatically). |
 | Site shows a 404 | Wait two minutes. Make sure `index.html` is at the top level of the repo and Pages is set to `main` / root. |
 | *Find address* can't find the house | Drop the pin by tapping the map instead. Free address lookup is less precise for new streets. |
 

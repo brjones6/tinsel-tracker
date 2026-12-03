@@ -42,6 +42,7 @@ async function firebaseStore() {
   }
   await loadMembership();
 
+  const photoCache = new Map(); // moveId -> Promise<dataUrl|null>
   const toDate = (v) => (v && v.toDate ? v.toDate() : v ? new Date(v) : new Date());
 
   return {
@@ -91,17 +92,44 @@ async function firebaseStore() {
       return ref.id;
     },
 
+    // Returns the new move's id. If m.photoData (a compressed JPEG data URL) is given,
+    // the photo is saved in photos/{moveId}.
     async addMove(m) {
-      await fs.addDoc(fs.collection(db, "moves"), {
+      const ref = await fs.addDoc(fs.collection(db, "moves"), {
         type: m.type, householdId: m.householdId, householdName: m.householdName,
         lat: m.lat, lng: m.lng, thief: m.thief, note: m.note,
+        photo: !!m.photoData,
         at: fs.Timestamp.fromDate(m.at),
         createdBy: uid, createdAt: fs.serverTimestamp(),
       });
+      if (m.photoData) await this.setPhoto(ref.id, m.photoData);
+      return ref.id;
     },
 
     async deleteMove(id) {
+      await fs.deleteDoc(fs.doc(db, "photos", id)).catch(() => {});
+      photoCache.delete(id);
       await fs.deleteDoc(fs.doc(db, "moves", id));
+    },
+
+    // ---------- photos (stored as compressed JPEG data URLs, one doc per move)
+    async setPhoto(moveId, dataUrl) {
+      await fs.setDoc(fs.doc(db, "photos", moveId), {
+        data: dataUrl, createdBy: uid, createdAt: fs.serverTimestamp(),
+      });
+      photoCache.set(moveId, Promise.resolve(dataUrl));
+    },
+    getPhoto(moveId) {
+      if (!photoCache.has(moveId)) {
+        photoCache.set(moveId, fs.getDoc(fs.doc(db, "photos", moveId))
+          .then((d) => (d.exists() ? d.data().data : null))
+          .catch(() => { photoCache.delete(moveId); return null; }));
+      }
+      return photoCache.get(moveId);
+    },
+    async deletePhoto(moveId) {
+      await fs.deleteDoc(fs.doc(db, "photos", moveId));
+      photoCache.delete(moveId);
     },
 
     // ---------- admin-only operations (enforced by firestore.rules)
@@ -157,6 +185,7 @@ async function firebaseStore() {
 // ---------------------------------------------------------------- Demo
 function demoStore() {
   const KEY = "tinsel-demo-v1";
+  const PKEY = "tinsel-demo-photo-";
   const listeners = new Set();
   const load = () => {
     try {
@@ -191,12 +220,27 @@ function demoStore() {
       return hid;
     },
     async addMove(m) {
-      data.moves.push({ ...m, id: id(), createdBy: "demo-user" });
+      const { photoData, ...rest } = m;
+      const mid = id();
+      if (photoData) await this.setPhoto(mid, photoData);
+      data.moves.push({ ...rest, photo: !!photoData, id: mid, createdBy: "demo-user" });
       save();
+      return mid;
     },
     async deleteMove(mid) {
       data.moves = data.moves.filter((m) => m.id !== mid);
+      try { localStorage.removeItem(PKEY + mid); } catch {}
       save();
+    },
+    async setPhoto(mid, dataUrl) {
+      try { localStorage.setItem(PKEY + mid, dataUrl); }
+      catch { throw new Error("Demo storage is full — clear the demo data or use smaller photos."); }
+    },
+    async getPhoto(mid) {
+      try { return localStorage.getItem(PKEY + mid); } catch { return null; }
+    },
+    async deletePhoto(mid) {
+      try { localStorage.removeItem(PKEY + mid); } catch {}
     },
     async updateMove(mid, patch) {
       data.moves = data.moves.map((m) => (m.id === mid ? { ...m, ...patch } : m));
@@ -251,6 +295,9 @@ function demoStore() {
       };
       save();
     },
-    reset() { data = { households: [], moves: [] }; save(); },
+    reset() {
+      try { Object.keys(localStorage).filter((k) => k.startsWith(PKEY)).forEach((k) => localStorage.removeItem(k)); } catch {}
+      data = { households: [], moves: [] }; save();
+    },
   };
 }

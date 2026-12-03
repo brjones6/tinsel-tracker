@@ -67,7 +67,8 @@ service cloud.firestore {
       allow read: if isMember();
       allow create: if isMember() && gameOpen()
         && request.resource.data.keys().hasOnly(['type', 'householdId', 'householdName', 'lat', 'lng',
-                                                  'thief', 'note', 'at', 'createdBy', 'createdAt'])
+                                                  'thief', 'note', 'photo', 'at', 'createdBy', 'createdAt'])
+        && (!('photo' in request.resource.data) || request.resource.data.photo is bool)
         && request.resource.data.type in ['start', 'steal']
         && shortText(request.resource.data.householdId, 100)
         && shortText(request.resource.data.householdName, 60)
@@ -79,6 +80,22 @@ service cloud.firestore {
       // You can delete your own entries (typos); admins can delete anything.
       allow delete: if isAdmin() || (isMember() && resource.data.createdBy == request.auth.uid);
       allow update: if isAdmin();
+    }
+
+    // One photo per move, stored as a small JPEG data URL (the app shrinks photos first).
+    // Document ID = the move's ID. Only the person who logged the move (or an admin) can add one.
+    match /photos/{moveId} {
+      function ownsMove() {
+        return get(/databases/$(db)/documents/moves/$(moveId)).data.createdBy == request.auth.uid;
+      }
+      allow read: if isMember();
+      allow create, update: if isMember()
+        && (isAdmin() || (request.time < gameEnd() && ownsMove()))
+        && request.resource.data.keys().hasOnly(['data', 'createdBy', 'createdAt'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 950000
+        && request.resource.data.createdBy == request.auth.uid;
+      allow delete: if isAdmin() || (isMember() && resource.data.createdBy == request.auth.uid);
     }
   }
 }

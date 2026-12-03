@@ -1,5 +1,6 @@
 import { GAME } from "./config.js";
 import { createStore, isDemo } from "./store.js";
+import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -59,6 +60,10 @@ function start() {
   initAddMove();
   initYards();
   $("#moveFilter").oninput = renderMoves;
+  wirePhotoClicks($("#moveRows"), store, (id) => {
+    const m = state.moves.find((x) => x.id === id);
+    return m ? `${m.householdName} · ${m.thief} · ${m.at.toLocaleString()}` : "";
+  });
   $("#btnReload").onclick = () => { applyData(pending); };
   $("#btnPlayers").onclick = loadPlayers;
   $("#btnCsv").onclick = downloadCsv;
@@ -103,9 +108,28 @@ function initTabs() {
 }
 
 // ------------------------------------------------------------ add a move
+let addPhotoData = null;
+function clearAddPhoto() {
+  addPhotoData = null;
+  $("#addPreview").hidden = true;
+  $("#addPick").hidden = false;
+}
+
 function initAddMove() {
   const f = $("#addMove");
   f.at.value = toLocalInput(new Date());
+  f.photo.onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      addPhotoData = await compressImage(file);
+      $("#addPreview img").src = addPhotoData;
+      $("#addPreview").hidden = false;
+      $("#addPick").hidden = true;
+    } catch (err) { toast(err.message); clearAddPhoto(); }
+    finally { e.target.value = ""; }
+  };
+  $("#addPhotoRemove").onclick = clearAddPhoto;
   f.onsubmit = async (e) => {
     e.preventDefault();
     const h = state.households.find((x) => x.id === f.householdId.value);
@@ -117,9 +141,10 @@ function initAddMove() {
     try {
       await store.addMove({
         type: f.type.value, householdId: h.id, householdName: h.name, lat: h.lat, lng: h.lng,
-        thief: f.thief.value.trim(), note: f.note.value.trim(), at,
+        thief: f.thief.value.trim(), note: f.note.value.trim(), at, photoData: addPhotoData,
       });
       f.thief.value = ""; f.note.value = "";
+      clearAddPhoto();
       toast(`Added: ${h.name}`);
     } catch (err) { toast("Couldn't add: " + errMsg(err)); }
     finally { btn.disabled = false; }
@@ -152,15 +177,18 @@ function renderMoves() {
       <label><span class="m-lbl">Stolen by</span><input name="thief" maxlength="60" required value="${esc(m.thief)}" /></label>
       <label><span class="m-lbl">When</span><input name="at" type="datetime-local" required value="${toLocalInput(m.at)}" /></label>
       <label><span class="m-lbl">Note</span><input name="note" maxlength="500" value="${esc(m.note)}" /></label>
+      <span class="ph-cell">${photoCell(m.id, m.photo)}</span>
       <span class="btns">
         <button type="submit" class="save" disabled>Save</button>
         <button type="button" class="del" title="Delete">🗑</button>
       </span>
     </form>`).join("");
 
+  fillPhotos(box, store);
   $$(".row-item", box).forEach((row) => {
     const m = state.moves.find((x) => x.id === row.dataset.id);
-    row.oninput = row.onchange = () => markDirty(row);
+    row.oninput = row.onchange = (e) => { if (e.target.type !== "file") markDirty(row); };
+    wirePhotoCell($(".ph-cell", row), m);
     row.onsubmit = async (e) => {
       e.preventDefault();
       const h = state.households.find((x) => x.id === row.householdId.value);
@@ -174,6 +202,42 @@ function renderMoves() {
       await store.deleteMove(m.id);
       toast("Move deleted");
     });
+  });
+}
+
+// ---- per-row photo: add / replace / remove (saved immediately)
+function photoCell(id, has) {
+  return `${has ? `<button type="button" class="ph ph-loading row-ph" data-open-photo="${esc(id)}" title="View photo"><img data-photo="${esc(id)}" alt="" /></button>` : ""}
+    <label class="mini" title="${has ? "Replace photo" : "Add photo"}">${has ? "🔄" : "📷 Add"}<input type="file" accept="image/*" /></label>
+    ${has ? `<button type="button" class="mini ph-del" title="Remove photo">✕</button>` : ""}`;
+}
+
+function wirePhotoCell(cell, m) {
+  const redraw = (has) => {
+    m.photo = has;
+    cell.innerHTML = photoCell(m.id, has);
+    fillPhotos(cell, store);
+    wirePhotoCell(cell, m);
+  };
+  $("input[type=file]", cell).onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    cell.classList.add("busy");
+    try {
+      const data = await compressImage(file);
+      await store.setPhoto(m.id, data);
+      if (!m.photo) await store.updateMove(m.id, { photo: true });
+      redraw(true);
+      toast("Photo saved");
+    } catch (err) { toast("Couldn't save photo: " + errMsg(err)); }
+    finally { cell.classList.remove("busy"); e.target.value = ""; }
+  };
+  const del = $(".ph-del", cell);
+  if (del) del.onclick = (e) => confirmDelete(e.currentTarget, async () => {
+    await store.deletePhoto(m.id);
+    await store.updateMove(m.id, { photo: false });
+    redraw(false);
+    toast("Photo removed");
   });
 }
 
