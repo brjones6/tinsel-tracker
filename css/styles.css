@@ -238,3 +238,7 @@ dialog h2 { color: var(--red); font-size: 1.4rem; }
 .chip-del { color: var(--muted); }
 .chip-del.armed { background: var(--red); border-color: var(--red); color: #fff; }
 .uploading { font-size: .85rem; color: var(--muted); font-weight: 700; }
+
+/* secret (current) stop */
+.hist.secret { background: repeating-linear-gradient(135deg, #fffdf8 0 14px, #f8f2e7 14px 28px); }
+.secret-note { margin: 6px 0 0; font-size: .82rem; color: var(--muted); }

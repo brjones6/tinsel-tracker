@@ -111,6 +111,11 @@ function timeline() {
     return { ...m, n: i + 1, end, held: Math.max(0, Math.min(end, END) - m.at), current: !next };
   });
 }
+// The latest steal stays secret until the game ends: no yard, thief, note or photo, only the time.
+const isSecret = (m) => !!m && m.current && !gameOver();
+const SECRET_COLOR = "#8a7f74";
+const SECRET_YARD = "🤫 A secret yard";
+
 function color(hid) {
   if (!colorOf.has(hid)) colorOf.set(hid, PALETTE[colorOf.size % PALETTE.length]);
   return colorOf.get(hid);
@@ -155,10 +160,10 @@ function renderHero(tl) {
   }
   const cur = tl[tl.length - 1];
   box.classList.remove("winner");
-  photoFor(cur);
-  hero.innerHTML = `<p class="eyebrow">${COW} is currently at</p>
-    <h2><span class="dot" style="background:${color(cur.householdId)}"></span>${esc(cur.householdName)}</h2>
-    <p>${cur.type === "start" ? "Starting yard" : `Stolen by <b>${esc(cur.thief)}</b>`} · ${fmtWhen(cur.at)}</p>
+  photoFor(null);
+  hero.innerHTML = `<p class="eyebrow">Where's ${COW}?</p>
+    <h2>🤫 It's a secret!</h2>
+    <p>${cur.type === "start" ? "Placed" : "Last stolen"} <b>${fmtWhen(cur.at)}</b> — go find ${COW}!</p>
     <p class="held">Held for <b>${fmtDur(Date.now() - cur.at)}</b> · ${tl.length - 1} steal${tl.length === 2 ? "" : "s"} so far</p>`;
 }
 
@@ -231,6 +236,14 @@ function renderStepInfo(tl, upto) {
   if (!m) { el.innerHTML = ""; return; }
   $("#btnBack").disabled = upto <= 1;
   $("#btnFwd").disabled = replayStep == null;
+  if (isSecret(m)) {
+    el.innerHTML = `<div>
+      <div class="step-title"><span class="step-n" style="background:${SECRET_COLOR}">#${m.n}</span>
+        ${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${SECRET_YARD}</b> <span class="pill">Now</span></div>
+      <div class="muted">${m.type === "start" ? "Placed" : "Stolen"} ${fmtWhen(m.at)} · held ${fmtDur(m.held)}</div>
+    </div>`;
+    return;
+  }
   el.innerHTML = `
     ${m.photo ? `<button type="button" class="ph ph-loading step-ph" data-open-photo="${esc(m.id)}" aria-label="View photo"><img data-photo="${esc(m.id)}" alt="" /></button>` : ""}
     <div>
@@ -258,16 +271,19 @@ function renderMap(tl, follow = false) {
     : replayStep == null ? "Now" : `#${upto} · ${last.at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 
   layer.clearLayers();
-  if (!shown.length) return;
+  // Never draw the secret (current) stop, its pin, or the path leading to it.
+  const visible = shown.filter((m) => !isSecret(m));
+  const lastVisible = visible.length === shown.length ? last : null; // null → no 🐄 pin
+  if (!visible.length) return;
 
   // Path between stops
-  if (shown.length > 1) {
-    const pts = shown.map((m) => [m.lat, m.lng]);
+  if (visible.length > 1) {
+    const pts = visible.map((m) => [m.lat, m.lng]);
     L.polyline(pts, { color: "#fff", weight: 7, opacity: 0.8 }).addTo(layer);
     L.polyline(pts, { color: "#a61e2a", weight: 3.5, dashArray: "8 7" }).addTo(layer);
     // little direction arrows at segment midpoints
-    for (let i = 1; i < shown.length; i++) {
-      const a = shown[i - 1], b = shown[i];
+    for (let i = 1; i < visible.length; i++) {
+      const a = visible[i - 1], b = visible[i];
       if (a.lat === b.lat && a.lng === b.lng) continue;
       const ang = bearing(a, b);
       L.marker([(a.lat + b.lat) / 2, (a.lng + b.lng) / 2], {
@@ -279,14 +295,14 @@ function renderMap(tl, follow = false) {
 
   // One marker per yard, listing the stop numbers it has had
   const byYard = new Map();
-  shown.forEach((m) => {
+  visible.forEach((m) => {
     const k = m.householdId || `${m.lat},${m.lng}`;
     if (!byYard.has(k)) byYard.set(k, []);
     byYard.get(k).push(m);
   });
   byYard.forEach((visits, k) => {
     const v0 = visits[0];
-    const isCur = visits.includes(last);
+    const isCur = !!lastVisible && visits.includes(lastVisible);
     const nums = visits.map((v) => v.n).join(", ");
     const html = isCur
       ? `<div class="cow-pin"><span>🐄</span></div>`
@@ -301,12 +317,13 @@ function renderMap(tl, follow = false) {
         ${v.photo ? `<button type="button" class="ph ph-loading pop-ph" data-open-photo="${esc(v.id)}" aria-label="View photo"><img data-photo="${esc(v.id)}" alt="" /></button>` : ""}</li>`).join("")}</ul>`);
   });
 
-  if (follow && last) {
-    if (!map.getBounds().pad(-0.15).contains([last.lat, last.lng])) map.panTo([last.lat, last.lng]);
+  if (follow && lastVisible) {
+    if (!map.getBounds().pad(-0.15).contains([lastVisible.lat, lastVisible.lng])) map.panTo([lastVisible.lat, lastVisible.lng]);
   } else if (!fitted) {
     fitted = true;
-    const b = L.latLngBounds(tl.map((m) => [m.lat, m.lng]));
-    if (tl.length === 1) map.setView(b.getCenter(), GAME.mapZoom || 16);
+    const pts = tl.filter((m) => !isSecret(m)).map((m) => [m.lat, m.lng]);
+    const b = L.latLngBounds(pts);
+    if (pts.length === 1) map.setView(b.getCenter(), GAME.mapZoom || 16);
     else map.fitBounds(b.pad(0.25), { maxZoom: 18 });
   }
 }
@@ -324,6 +341,18 @@ function renderHistory(tl) {
   if (!tl.length) { el.innerHTML = `<li class="empty card">No moves yet. ${COW} is waiting patiently.</li>`; return; }
   el.innerHTML = [...tl].reverse().map((m) => {
     const canDelete = store.isAdmin || m.createdBy === store.uid;
+    if (isSecret(m)) {
+      return `<li class="card hist secret" style="--c:${SECRET_COLOR}">
+      <div class="num">#${m.n}</div>
+      <div class="body">
+        <div class="line1">${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${SECRET_YARD}</b></div>
+        <div class="line2">${m.type === "start" ? "Placed" : "Stolen"} ${fmtWhen(m.at)}</div>
+        <div class="line3"><span class="pill">Holding now · ${fmtDur(m.held)}</span></div>
+        <p class="secret-note">Details stay hidden until ${COW} moves again or the game ends.</p>
+      </div>
+      ${canDelete ? `<button class="del" data-del="${esc(m.id)}" title="Delete this entry" aria-label="Delete entry #${m.n}">✕</button>` : ""}
+    </li>`;
+    }
     return `<li class="card hist" style="--c:${color(m.householdId)}">
       <div class="num">#${m.n}</div>
       <div class="body">
@@ -452,7 +481,8 @@ async function removeRowPhoto(id) {
 }
 
 // ------------------------------------------------------------ standings
-function renderBoard(tl) {
+function renderBoard(tlAll) {
+  const tl = tlAll.filter((m) => !isSecret(m)); // the current, secret stop isn't counted until it's revealed
   const yards = new Map();
   tl.forEach((m) => {
     const y = yards.get(m.householdId) || { name: m.householdName, id: m.householdId, held: 0, visits: 0 };
@@ -628,8 +658,7 @@ function updateWarnings() {
   const w = [];
   const cur = tl[tl.length - 1], prev = tl[tl.length - 2];
   if (type === "steal" && !tl.length) w.push(`No starting yard yet — consider choosing “Starting yard”.`);
-  if (cur && hid === cur.householdId) w.push(`${COW} is already at that yard.`);
-  if (type === "steal" && prev && cur && hid === prev.householdId && hid !== cur.householdId)
+  if (type === "steal" && prev && hid === prev.householdId)
     w.push(`⚠️ That looks like an instant steal-back — the rules say no!`);
   if (at > END) w.push(`That time is after the 9 AM Dec 26 deadline.`);
   if (cur && at < cur.at) w.push(`That time is earlier than the latest move — it'll be inserted into the history.`);
