@@ -1,0 +1,71 @@
+/* Admin page — builds on styles.css */
+body.admin main, body.admin .top { max-width: 1180px; }
+.back { font-weight: 800; color: var(--green); text-decoration: none; background: var(--paper); border: 1.5px solid var(--line); padding: 8px 14px; border-radius: 12px; }
+.back:hover { border-color: var(--green); }
+.gate-card { max-width: 560px; margin: 24px auto; }
+.big-code { display: inline-block; font-size: 1rem; padding: 6px 10px; user-select: all; }
+.small { font-size: .85rem; }
+.count { color: var(--muted); font-family: "Nunito Sans", sans-serif; font-weight: 600; font-size: .95rem; }
+
+.stale { background: #fff4d6; border: 1px solid #f0dca0; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: .92rem; }
+.stale button { padding: 4px 10px; margin: 0 6px; }
+
+.add-card h3 { margin-bottom: 4px; }
+.add-card label { margin-top: 0; }
+.grid-add { display: grid; grid-template-columns: 130px 1.2fr 1fr 210px; gap: 10px 12px; align-items: end; }
+.grid-add .wide { grid-column: 1 / 4; }
+.grid-yard { display: grid; grid-template-columns: 1fr 1.4fr 140px 140px; gap: 10px 12px; align-items: end; }
+.grid-yard .wide { grid-column: auto; }
+
+.list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.list-head h3 { margin: 0; }
+.list-head input[type=search] { max-width: 320px; margin: 0; }
+
+/* editable rows */
+.rows { margin-top: 6px; }
+.row-head, .row-item { display: grid; gap: 8px; align-items: center; }
+.moves-rows .row-head, .moves-rows .row-item { grid-template-columns: 42px 100px 1.2fr 1fr 200px 1.4fr 118px; }
+.yards-rows .row-head, .yards-rows .row-item { grid-template-columns: 1fr 1.4fr 130px 130px 56px 118px; }
+.row-head { font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 0 8px 6px; border-bottom: 1px solid var(--line); }
+.row-item { padding: 7px 8px; border-bottom: 1px dashed var(--line); border-radius: 10px; transition: background .15s; }
+.row-item:hover { background: #fbf6ec; }
+.row-item.dirty { background: #fff7e0; box-shadow: inset 4px 0 0 var(--gold); }
+.row-item label { margin: 0; font-weight: 400; }
+.row-item input, .row-item select { margin: 0 !important; padding: 7px 9px !important; font-size: .9rem; }
+.row-item .n { font-family: "Fraunces", serif; font-weight: 800; color: var(--red); }
+.row-item .visits { text-align: center; font-weight: 800; color: var(--green); }
+.btns { display: flex; gap: 6px; justify-content: flex-end; }
+.btns button { padding: 6px 10px; font-size: .85rem; }
+.save:not(:disabled) { background: var(--green); border-color: var(--green); color: #fff; }
+.del.armed { background: var(--red); border-color: var(--red); color: #fff; }
+.m-lbl { display: none; }
+.empty-row { padding: 14px 8px; }
+
+/* yards map */
+#yardMap { height: 360px; background: #e8e2d6; }
+.yard-pin {
+  display: inline-block; white-space: nowrap; background: var(--green); color: #fff; font: 800 12px/1 "Nunito Sans", sans-serif;
+  padding: 5px 8px; border-radius: 8px; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,.3); cursor: grab;
+  transform: translate(-50%, 0);
+}
+
+/* players */
+.player { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px dashed var(--line); flex-wrap: wrap; }
+.player:last-child { border-bottom: 0; }
+.pill.you { background: #f3e3e4; color: var(--red); }
+
+/* narrow screens: rows become stacked cards */
+@media (max-width: 860px) {
+  .grid-add, .grid-yard { grid-template-columns: 1fr 1fr; }
+  .grid-add .wide { grid-column: 1 / -1; }
+  .row-head { display: none; }
+  .moves-rows .row-item, .yards-rows .row-item { grid-template-columns: 1fr 1fr; border: 1px solid var(--line); margin-bottom: 10px; padding: 10px; }
+  .m-lbl { display: block; font-size: .75rem; font-weight: 800; color: var(--muted); margin-bottom: 2px; }
+  .visits .m-lbl { display: inline; }
+  .row-item .n { grid-column: 1 / -1; }
+  .btns { grid-column: 1 / -1; }
+  .btns .save { flex: 1; }
+}
+@media (max-width: 480px) {
+  .grid-add, .grid-yard, .moves-rows .row-item, .yards-rows .row-item { grid-template-columns: 1fr; }
+}

@@ -85,6 +85,17 @@ YOUR-GITHUB-USERNAME.github.io
 3. In Firestore **Data**, click **+ Start collection**. Collection ID: `admins`, Document ID: *paste your Player ID*. Add any field (for example `name` = `Brendan`). **Save**.
 4. Reload the site. The footer now says **(admin)**. Admins can delete any entry and can still log moves after the game ends, in case you need to fix something.
 
+## Admin page
+
+Admins see a **⚙️ Admin page** link at the bottom of the tracker. You can also open `https://YOUR-GITHUB-USERNAME.github.io/tinsel-tracker/admin.html` directly. Anyone who isn't an admin gets an "Admins only" message, and the database rules block them as well.
+
+- **Steals:** add a steal for any yard and time, including ones in the past or after the deadline. Every move appears in an editable table: change the type, yard, thief, time or note, then press **Save** on that row. Rows with unsaved changes are highlighted. To delete a row, tap 🗑 twice. Use the filter box to find a move by yard, thief or note.
+- **Yards:** a map shows every yard. Drag a pin to move a yard, or click an empty spot to place a new one. You can also edit a yard's name, address and coordinates in the table. Renaming or moving a yard updates every steal that points to it. You can only delete a yard once no steals use it.
+- **Players:** shows everyone who has joined. You can **Make admin**, **Remove admin**, or **Remove** a player. A removed player has to rejoin with the code.
+- **Backup:** download the moves as a spreadsheet (.csv) or everything as a .json file.
+
+If someone else saves while you're editing, a yellow notice appears. Your edits stay on screen until you save them or press **Show latest**.
+
 ## Step 6 — Share it
 
 Send neighbors the link and the code, for example:

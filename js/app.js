@@ -86,9 +86,9 @@ function showJoin() {
 
 function start() {
   $("#app").hidden = false;
-  $("#whoami").innerHTML = store.mode === "firebase"
+  $("#whoami").innerHTML = (store.mode === "firebase"
     ? `Playing as <b>${esc(store.member?.name)}</b>${store.isAdmin ? " (admin)" : ""} · Player ID: <code>${esc(store.uid)}</code>`
-    : "";
+    : "") + (store.isAdmin ? ` · <a href="admin.html" class="admin-link">⚙️ Admin page</a>` : "");
   initTabs();
   initMap();
   initLogDialog();

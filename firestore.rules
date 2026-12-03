@@ -34,17 +34,22 @@ service cloud.firestore {
     }
 
     match /members/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow delete: if isAdmin();
       allow create: if signedIn() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['code', 'name', 'joinedAt'])
         && request.resource.data.code == get(/databases/$(db)/documents/config/secret).data.code
         && shortText(request.resource.data.name, 40) && request.resource.data.name.size() > 0;
-      allow update, delete: if false;
+      allow update: if false;
     }
 
+    // The first admin is added by hand in the console; after that, admins can add or remove admins
+    // from the admin page (admin.html).
     match /admins/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
-      allow write: if false;
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow create: if isAdmin() && exists(/databases/$(db)/documents/members/$(uid));
+      allow delete: if isAdmin();
+      allow update: if false;
     }
 
     match /households/{id} {

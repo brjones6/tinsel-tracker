@@ -103,6 +103,54 @@ async function firebaseStore() {
     async deleteMove(id) {
       await fs.deleteDoc(fs.doc(db, "moves", id));
     },
+
+    // ---------- admin-only operations (enforced by firestore.rules)
+    async updateMove(id, patch) {
+      const p = { ...patch };
+      if (p.at instanceof Date) p.at = fs.Timestamp.fromDate(p.at);
+      await fs.updateDoc(fs.doc(db, "moves", id), p);
+    },
+
+    // Renaming or moving a yard also updates every move that points at it.
+    async updateHousehold(id, patch) {
+      const batch = fs.writeBatch(db);
+      batch.update(fs.doc(db, "households", id), patch);
+      const copy = {};
+      if ("name" in patch) copy.householdName = patch.name;
+      if ("lat" in patch) copy.lat = patch.lat;
+      if ("lng" in patch) copy.lng = patch.lng;
+      if (Object.keys(copy).length) {
+        const snap = await fs.getDocs(fs.query(fs.collection(db, "moves"), fs.where("householdId", "==", id)));
+        snap.forEach((d) => batch.update(d.ref, copy));
+      }
+      await batch.commit();
+    },
+
+    async deleteHousehold(id) {
+      await fs.deleteDoc(fs.doc(db, "households", id));
+    },
+
+    async listMembers() {
+      const [m, a] = await Promise.all([
+        fs.getDocs(fs.collection(db, "members")),
+        fs.getDocs(fs.collection(db, "admins")),
+      ]);
+      const admins = new Set(a.docs.map((d) => d.id));
+      return m.docs.map((d) => {
+        const x = d.data();
+        return { id: d.id, name: x.name, joinedAt: toDate(x.joinedAt), isAdmin: admins.has(d.id) };
+      });
+    },
+
+    async deleteMember(id) {
+      await fs.deleteDoc(fs.doc(db, "members", id));
+    },
+
+    async setAdmin(id, on, name = "") {
+      const ref = fs.doc(db, "admins", id);
+      if (on) await fs.setDoc(ref, { name, addedBy: uid, addedAt: fs.serverTimestamp() });
+      else await fs.deleteDoc(ref);
+    },
   };
 }
 
@@ -150,6 +198,29 @@ function demoStore() {
       data.moves = data.moves.filter((m) => m.id !== mid);
       save();
     },
+    async updateMove(mid, patch) {
+      data.moves = data.moves.map((m) => (m.id === mid ? { ...m, ...patch } : m));
+      save();
+    },
+    async updateHousehold(hid, patch) {
+      data.households = data.households.map((h) => (h.id === hid ? { ...h, ...patch } : h));
+      data.moves = data.moves.map((m) => m.householdId !== hid ? m : {
+        ...m,
+        ...("name" in patch && { householdName: patch.name }),
+        ...("lat" in patch && { lat: patch.lat }),
+        ...("lng" in patch && { lng: patch.lng }),
+      });
+      save();
+    },
+    async deleteHousehold(hid) {
+      data.households = data.households.filter((h) => h.id !== hid);
+      save();
+    },
+    async listMembers() {
+      return [{ id: "demo-user", name: "You (demo)", joinedAt: new Date(), isAdmin: true }];
+    },
+    async deleteMember() {},
+    async setAdmin() {},
     loadSample() {
       const [lat0, lng0] = GAME.mapCenter || [39.8283, -98.5795];
       const yards = [
