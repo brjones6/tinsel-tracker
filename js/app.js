@@ -1,0 +1,483 @@
+import { GAME } from "./config.js";
+import { createStore, isDemo } from "./store.js";
+
+// ------------------------------------------------------------ helpers
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const END = new Date(GAME.endsAt);
+const COW = GAME.cowName || "Tinsel";
+const PALETTE = ["#a61e2a", "#1f6b45", "#c98a1b", "#2f5d9b", "#7a3f8f", "#b5562b", "#2b8a8a", "#8a6d1f", "#5b6b2f", "#9b2f5d"];
+
+const fmtWhen = (d) => d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+function fmtDur(ms) {
+  const m = Math.floor(ms / 60000);
+  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${mm}m`;
+  return `${mm}m`;
+}
+const toLocalInput = (d) => {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove("show"), 3200);
+}
+const gameOver = () => Date.now() >= END.getTime();
+
+// ------------------------------------------------------------ state
+let store;
+let state = { households: [], moves: [] };
+let map, layer, fitted = false;
+let replayStep = null; // null = show everything
+let replayTimer = null;
+const colorOf = new Map();
+
+boot();
+
+async function boot() {
+  tickCountdown();
+  setInterval(tickCountdown, 1000);
+  setInterval(() => store && render(), 60000); // keep "held for" times fresh
+
+  try {
+    store = await createStore();
+  } catch (e) {
+    console.error(e);
+    $("#join").hidden = false;
+    $("#join").innerHTML = `<div class="card"><h2>Couldn't connect</h2><p>Check the Firebase settings in <code>js/config.js</code>.</p><p class="muted">${esc(e.message)}</p></div>`;
+    return;
+  }
+
+  if (isDemo) {
+    $("#demoBanner").hidden = false;
+    $("#btnSample").onclick = () => { store.loadSample(); fitted = false; toast("Sample game loaded 🐄"); };
+    $("#btnReset").onclick = () => { store.reset(); fitted = false; };
+  }
+
+  if (store.mode === "firebase" && !store.member) showJoin();
+  else start();
+}
+
+function showJoin() {
+  $("#join").hidden = false;
+  $("#joinForm").onsubmit = async (e) => {
+    e.preventDefault();
+    $("#jErr").textContent = "";
+    $("#jBtn").disabled = true;
+    try {
+      await store.join($("#jCode").value.trim(), $("#jName").value.trim());
+      $("#join").hidden = true;
+      start();
+    } catch (err) {
+      console.error(err);
+      $("#jErr").textContent = err.message || "Couldn't join. Try again.";
+    } finally {
+      $("#jBtn").disabled = false;
+    }
+  };
+}
+
+function start() {
+  $("#app").hidden = false;
+  $("#whoami").innerHTML = store.mode === "firebase"
+    ? `Playing as <b>${esc(store.member?.name)}</b>${store.isAdmin ? " (admin)" : ""} · Player ID: <code>${esc(store.uid)}</code>`
+    : "";
+  initTabs();
+  initMap();
+  initLogDialog();
+  store.subscribe((data, err) => {
+    if (err) { console.error(err); toast("Connection problem: " + err.message); return; }
+    state = data;
+    render();
+  });
+}
+
+// ------------------------------------------------------------ derived data
+function timeline() {
+  const moves = [...state.moves].sort((a, b) => a.at - b.at);
+  const cap = new Date(Math.min(Date.now(), END.getTime()));
+  return moves.map((m, i) => {
+    const next = moves[i + 1];
+    const end = next ? next.at : cap;
+    return { ...m, n: i + 1, end, held: Math.max(0, Math.min(end, END) - m.at), current: !next };
+  });
+}
+function color(hid) {
+  if (!colorOf.has(hid)) colorOf.set(hid, PALETTE[colorOf.size % PALETTE.length]);
+  return colorOf.get(hid);
+}
+
+// ------------------------------------------------------------ render
+function render() {
+  const tl = timeline();
+  // stable colors by first appearance
+  tl.forEach((m) => color(m.householdId));
+  renderHero(tl);
+  renderMap(tl);
+  renderHistory(tl);
+  renderBoard(tl);
+  $("#btnLog").disabled = gameOver() && !store.isAdmin;
+}
+
+function renderHero(tl) {
+  const hero = $("#hero");
+  if (!tl.length) {
+    hero.innerHTML = `<p class="eyebrow">Where's ${COW}?</p><h2>Not placed yet</h2>
+      <p>Log the starting yard to kick off the game.</p>`;
+    return;
+  }
+  if (gameOver()) {
+    const final = [...tl].reverse().find((m) => m.at <= END) || tl[tl.length - 1];
+    hero.innerHTML = `<p class="eyebrow">Game over</p>
+      <h2>🏆 ${esc(final.householdName)} wins!</h2>
+      <p>${COW} was in their yard at 9:00 AM on December 26th. Merry Christmas, cow thieves! 🎄</p>`;
+    hero.classList.add("winner");
+    return;
+  }
+  const cur = tl[tl.length - 1];
+  hero.classList.remove("winner");
+  hero.innerHTML = `<p class="eyebrow">${COW} is currently at</p>
+    <h2><span class="dot" style="background:${color(cur.householdId)}"></span>${esc(cur.householdName)}</h2>
+    <p>${cur.type === "start" ? "Starting yard" : `Stolen by <b>${esc(cur.thief)}</b>`} · ${fmtWhen(cur.at)}</p>
+    <p class="held">Held for <b>${fmtDur(Date.now() - cur.at)}</b> · ${tl.length - 1} steal${tl.length === 2 ? "" : "s"} so far</p>`;
+}
+
+// ------------------------------------------------------------ map
+function initMap() {
+  map = L.map("map", { scrollWheelZoom: false })
+    .setView(GAME.mapCenter || [39.8283, -98.5795], GAME.mapCenter ? GAME.mapZoom : 4);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(map);
+  layer = L.layerGroup().addTo(map);
+
+  const slider = $("#slider");
+  slider.oninput = () => {
+    stopReplay();
+    const v = +slider.value;
+    replayStep = v >= +slider.max ? null : v;
+    renderMap(timeline());
+  };
+  $("#btnPlay").onclick = () => (replayTimer ? stopReplay() : playReplay());
+}
+
+function playReplay() {
+  const tl = timeline();
+  if (tl.length < 2) return;
+  replayStep = 1;
+  $("#btnPlay").textContent = "⏸";
+  renderMap(tl);
+  replayTimer = setInterval(() => {
+    replayStep++;
+    if (replayStep >= tl.length) { replayStep = null; stopReplay(); }
+    renderMap(timeline(), true);
+  }, 1300);
+}
+function stopReplay() {
+  clearInterval(replayTimer);
+  replayTimer = null;
+  $("#btnPlay").textContent = "▶";
+}
+
+function renderMap(tl, follow = false) {
+  if (!map) return;
+  const slider = $("#slider");
+  slider.max = Math.max(tl.length, 1);
+  const upto = replayStep == null ? tl.length : Math.min(replayStep, tl.length);
+  slider.value = replayStep == null ? slider.max : upto;
+  const shown = tl.slice(0, upto);
+  const last = shown[shown.length - 1];
+  $("#sliderLabel").textContent = !tl.length ? "No moves yet"
+    : replayStep == null ? "Now" : `#${upto} · ${last.at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+
+  layer.clearLayers();
+  if (!shown.length) return;
+
+  // Path between stops
+  if (shown.length > 1) {
+    const pts = shown.map((m) => [m.lat, m.lng]);
+    L.polyline(pts, { color: "#fff", weight: 7, opacity: 0.8 }).addTo(layer);
+    L.polyline(pts, { color: "#a61e2a", weight: 3.5, dashArray: "8 7" }).addTo(layer);
+    // little direction arrows at segment midpoints
+    for (let i = 1; i < shown.length; i++) {
+      const a = shown[i - 1], b = shown[i];
+      if (a.lat === b.lat && a.lng === b.lng) continue;
+      const ang = bearing(a, b);
+      L.marker([(a.lat + b.lat) / 2, (a.lng + b.lng) / 2], {
+        interactive: false,
+        icon: L.divIcon({ className: "arrow", html: `<span style="transform:rotate(${ang}deg)">➤</span>`, iconSize: [18, 18] }),
+      }).addTo(layer);
+    }
+  }
+
+  // One marker per yard, listing the stop numbers it has had
+  const byYard = new Map();
+  shown.forEach((m) => {
+    const k = m.householdId || `${m.lat},${m.lng}`;
+    if (!byYard.has(k)) byYard.set(k, []);
+    byYard.get(k).push(m);
+  });
+  byYard.forEach((visits, k) => {
+    const v0 = visits[0];
+    const isCur = visits.includes(last);
+    const nums = visits.map((v) => v.n).join(", ");
+    const html = isCur
+      ? `<div class="cow-pin"><span>🐄</span></div>`
+      : `<div class="stop-pin" style="--c:${color(v0.householdId)}">${esc(nums)}</div>`;
+    const w = isCur ? 46 : Math.max(26, 12 + nums.length * 7);
+    const mk = L.marker([v0.lat, v0.lng], {
+      zIndexOffset: isCur ? 1000 : 0,
+      icon: L.divIcon({ className: "", html, iconSize: [w, isCur ? 46 : 26], iconAnchor: [w / 2, isCur ? 40 : 13] }),
+    }).addTo(layer);
+    mk.bindPopup(`<b>${esc(v0.householdName)}</b>${isCur ? ` <span class="pill">${COW} is here</span>` : ""}
+      <ul class="pop">${visits.map((v) => `<li>#${v.n} · ${fmtWhen(v.at)}<br><small>${v.type === "start" ? "Starting yard" : "Stolen by " + esc(v.thief)} · held ${fmtDur(v.held)}</small></li>`).join("")}</ul>`);
+  });
+
+  if (follow && last) {
+    if (!map.getBounds().pad(-0.15).contains([last.lat, last.lng])) map.panTo([last.lat, last.lng]);
+  } else if (!fitted) {
+    fitted = true;
+    const b = L.latLngBounds(tl.map((m) => [m.lat, m.lng]));
+    if (tl.length === 1) map.setView(b.getCenter(), GAME.mapZoom || 16);
+    else map.fitBounds(b.pad(0.25), { maxZoom: 18 });
+  }
+}
+
+function bearing(a, b) {
+  // screen-ish angle: 0deg = pointing right (east), clockwise positive
+  const dx = (b.lng - a.lng) * Math.cos(((a.lat + b.lat) / 2) * Math.PI / 180);
+  const dy = b.lat - a.lat;
+  return (-Math.atan2(dy, dx) * 180) / Math.PI;
+}
+
+// ------------------------------------------------------------ history
+function renderHistory(tl) {
+  const el = $("#history");
+  if (!tl.length) { el.innerHTML = `<li class="empty card">No moves yet. ${COW} is waiting patiently.</li>`; return; }
+  el.innerHTML = [...tl].reverse().map((m) => {
+    const canDelete = store.isAdmin || m.createdBy === store.uid;
+    return `<li class="card hist" style="--c:${color(m.householdId)}">
+      <div class="num">#${m.n}</div>
+      <div class="body">
+        <div class="line1">${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${esc(m.householdName)}</b></div>
+        <div class="line2">${m.type === "start" ? "Game kickoff" : `Stolen by <b>${esc(m.thief)}</b>`} · ${fmtWhen(m.at)}</div>
+        <div class="line3">${m.current && !gameOver() ? `<span class="pill">Holding now · ${fmtDur(m.held)}</span>` : `Held ${fmtDur(m.held)}`}</div>
+        ${m.note ? `<p class="note">“${esc(m.note)}”</p>` : ""}
+      </div>
+      ${canDelete ? `<button class="del" data-del="${esc(m.id)}" title="Delete this entry" aria-label="Delete entry #${m.n}">✕</button>` : ""}
+    </li>`;
+  }).join("");
+  el.querySelectorAll("[data-del]").forEach((b) => {
+    b.onclick = async () => {
+      if (b.dataset.armed) {
+        try { await store.deleteMove(b.dataset.del); toast("Entry deleted"); }
+        catch (e) { toast("Couldn't delete: " + e.message); }
+      } else {
+        b.dataset.armed = "1"; b.textContent = "Delete?"; b.classList.add("armed");
+        setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "✕"; b.classList.remove("armed"); } }, 3000);
+      }
+    };
+  });
+}
+
+// ------------------------------------------------------------ standings
+function renderBoard(tl) {
+  const yards = new Map();
+  tl.forEach((m) => {
+    const y = yards.get(m.householdId) || { name: m.householdName, id: m.householdId, held: 0, visits: 0 };
+    y.held += m.held; y.visits++; yards.set(m.householdId, y);
+  });
+  const ys = [...yards.values()].sort((a, b) => b.held - a.held);
+  const maxH = Math.max(1, ...ys.map((y) => y.held));
+  $("#boardYards").innerHTML = ys.length ? ys.map((y) => `<li>
+      <div class="bar-row"><span><span class="dot" style="background:${color(y.id)}"></span>${esc(y.name)}</span><b>${fmtDur(y.held)}</b></div>
+      <div class="bar"><span style="width:${(y.held / maxH) * 100}%;background:${color(y.id)}"></span></div>
+      <small class="muted">${y.visits} time${y.visits === 1 ? "" : "s"} with ${COW}</small></li>`).join("")
+    : `<li class="muted">No data yet.</li>`;
+
+  const thieves = new Map();
+  tl.filter((m) => m.type === "steal").forEach((m) => {
+    const k = m.thief.trim().toLowerCase();
+    const t = thieves.get(k) || { name: m.thief.trim(), n: 0 };
+    t.n++; thieves.set(k, t);
+  });
+  const ts = [...thieves.values()].sort((a, b) => b.n - a.n);
+  $("#boardThieves").innerHTML = ts.length ? ts.map((t, i) => `<li class="bar-row">
+      <span>${["🥇", "🥈", "🥉"][i] || "🐾"} ${esc(t.name)}</span><b>${t.n} steal${t.n === 1 ? "" : "s"}</b></li>`).join("")
+    : `<li class="muted">No steals yet.</li>`;
+}
+
+// ------------------------------------------------------------ tabs
+function initTabs() {
+  $$(".tabs [data-tab]").forEach((b) => {
+    b.onclick = () => {
+      $$(".tabs [data-tab]").forEach((x) => x.setAttribute("aria-selected", x === b));
+      $$("[data-panel]").forEach((p) => (p.hidden = p.dataset.panel !== b.dataset.tab));
+      if (b.dataset.tab === "map") setTimeout(() => map.invalidateSize(), 50);
+    };
+  });
+}
+
+// ------------------------------------------------------------ countdown
+function tickCountdown() {
+  const el = $("#countdown");
+  const ms = END - Date.now();
+  if (ms <= 0) { el.innerHTML = `<b>Game over</b><small>🏆 Dec 26 · 9 AM</small>`; return; }
+  const s = Math.floor(ms / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  el.innerHTML = `<b>${d}d ${h}h ${m}m ${String(sec).padStart(2, "0")}s</b><small>until the 9 AM Dec 26 deadline</small>`;
+}
+
+// ------------------------------------------------------------ log dialog
+let pickMap, pickMarker, picked = null;
+
+function initLogDialog() {
+  const dlg = $("#logDlg");
+  $("#btnLog").onclick = openLog;
+  $("#btnCancel").onclick = () => dlg.close();
+  $("#fHouse").onchange = onHouseChange;
+  $$('input[name="type"]').forEach((r) => (r.onchange = onTypeChange));
+  ["#fHouse", "#fAt"].forEach((s) => $(s).addEventListener("input", updateWarnings));
+  $("#btnGeocode").onclick = geocode;
+  $("#btnGps").onclick = useGps;
+  $("#logForm").onsubmit = onSave;
+}
+
+function openLog() {
+  const tl = timeline();
+  const form = $("#logForm");
+  form.reset();
+  $("#fErr").textContent = "";
+  picked = null;
+  form.querySelector(`input[value="${tl.length ? "steal" : "start"}"]`).checked = true;
+  const opts = [...state.households].sort((a, b) => a.name.localeCompare(b.name))
+    .map((h) => `<option value="${esc(h.id)}">${esc(h.name)}${h.address ? " — " + esc(h.address) : ""}</option>`);
+  $("#fHouse").innerHTML = `<option value="" disabled selected>Choose a yard…</option>${opts.join("")}<option value="__new">➕ A new yard…</option>`;
+  if (!state.households.length) $("#fHouse").value = "__new";
+  $("#fThief").value = store.member?.name || "";
+  $("#fAt").value = toLocalInput(new Date());
+  onTypeChange();
+  $("#logDlg").showModal();
+  onHouseChange();
+}
+
+function onTypeChange() {
+  const start = $('input[name="type"]:checked').value === "start";
+  $("#thiefLabel").textContent = start ? "Who placed Tinsel?" : `Who stole ${COW}?`;
+  updateWarnings();
+}
+
+function onHouseChange() {
+  const isNew = $("#fHouse").value === "__new";
+  $("#newHouse").hidden = !isNew;
+  $("#fHName").required = isNew;
+  if (isNew) {
+    if (!pickMap) {
+      const c = map.getCenter();
+      pickMap = L.map("pickMap", { scrollWheelZoom: false }).setView(c, Math.max(map.getZoom(), 15));
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(pickMap);
+      pickMap.on("click", (e) => setPick(e.latlng.lat, e.latlng.lng));
+    }
+    setTimeout(() => pickMap.invalidateSize(), 60);
+    if (pickMarker) { pickMarker.remove(); pickMarker = null; }
+  }
+  updateWarnings();
+}
+
+function setPick(lat, lng, zoom) {
+  picked = { lat, lng };
+  if (!pickMarker) {
+    pickMarker = L.marker([lat, lng], { draggable: true }).addTo(pickMap);
+    pickMarker.on("dragend", () => { const p = pickMarker.getLatLng(); picked = { lat: p.lat, lng: p.lng }; });
+  } else pickMarker.setLatLng([lat, lng]);
+  if (zoom) pickMap.setView([lat, lng], zoom);
+  $("#pickHint").textContent = "📌 Pin placed — drag it if it's not quite on the yard.";
+}
+
+async function geocode() {
+  const q = $("#fHAddr").value.trim();
+  if (!q) { $("#fErr").textContent = "Type an address first."; return; }
+  $("#btnGeocode").disabled = true;
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`, { headers: { Accept: "application/json" } });
+    const [hit] = await r.json();
+    if (!hit) { $("#fErr").textContent = "Couldn't find that address — tap the map instead."; return; }
+    $("#fErr").textContent = "";
+    setPick(+hit.lat, +hit.lon, 18);
+  } catch {
+    $("#fErr").textContent = "Address lookup failed — tap the map instead.";
+  } finally { $("#btnGeocode").disabled = false; }
+}
+
+function useGps() {
+  if (!navigator.geolocation) { $("#fErr").textContent = "Location isn't available on this device."; return; }
+  $("#btnGps").disabled = true;
+  navigator.geolocation.getCurrentPosition(
+    (p) => { $("#btnGps").disabled = false; $("#fErr").textContent = ""; setPick(p.coords.latitude, p.coords.longitude, 18); },
+    () => { $("#btnGps").disabled = false; $("#fErr").textContent = "Couldn't get your location — tap the map instead."; },
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+}
+
+function updateWarnings() {
+  const tl = timeline();
+  const hid = $("#fHouse").value;
+  const type = $('input[name="type"]:checked')?.value;
+  const at = $("#fAt").value ? new Date($("#fAt").value) : new Date();
+  const w = [];
+  const cur = tl[tl.length - 1], prev = tl[tl.length - 2];
+  if (type === "steal" && !tl.length) w.push(`No starting yard yet — consider choosing “Starting yard”.`);
+  if (cur && hid === cur.householdId) w.push(`${COW} is already at that yard.`);
+  if (type === "steal" && prev && cur && hid === prev.householdId && hid !== cur.householdId)
+    w.push(`⚠️ That looks like an instant steal-back — the rules say no!`);
+  if (at > END) w.push(`That time is after the 9 AM Dec 26 deadline.`);
+  if (cur && at < cur.at) w.push(`That time is earlier than the latest move — it'll be inserted into the history.`);
+  $("#warn").innerHTML = w.map(esc).join("<br>");
+}
+
+async function onSave(e) {
+  e.preventDefault();
+  const err = $("#fErr");
+  err.textContent = "";
+  const type = $('input[name="type"]:checked').value;
+  const thief = $("#fThief").value.trim();
+  const note = $("#fNote").value.trim();
+  const at = new Date($("#fAt").value);
+  let hid = $("#fHouse").value;
+  if (!hid) { err.textContent = "Choose where Tinsel is now."; return; }
+  if (!thief) { err.textContent = "Who did it?"; return; }
+  if (isNaN(at)) { err.textContent = "Pick a valid time."; return; }
+
+  $("#btnSave").disabled = true;
+  try {
+    let h;
+    if (hid === "__new") {
+      const name = $("#fHName").value.trim();
+      if (!name) { err.textContent = "Give the new yard a name."; return; }
+      if (!picked) { err.textContent = "Place the yard on the map (find address, use location, or tap the map)."; return; }
+      h = { name, address: $("#fHAddr").value.trim(), lat: picked.lat, lng: picked.lng };
+      hid = await store.addHousehold(h);
+    } else {
+      h = state.households.find((x) => x.id === hid);
+    }
+    await store.addMove({ type, householdId: hid, householdName: h.name, lat: h.lat, lng: h.lng, thief, note, at });
+    $("#logDlg").close();
+    replayStep = null;
+    toast(type === "start" ? `${COW} is in play! 🎄` : `Moo! ${COW} is now at ${h.name} 🐄`);
+  } catch (e2) {
+    console.error(e2);
+    err.textContent = String(e2.code || "").includes("permission")
+      ? "Not allowed — the game may be over, or you need to re-join."
+      : "Couldn't save: " + e2.message;
+  } finally {
+    $("#btnSave").disabled = false;
+  }
+}

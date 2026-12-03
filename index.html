@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Tinsel Tracker 🐄</title>
+  <meta name="description" content="Where is Tinsel the Highland Cow? Live tracker for our neighborhood holiday game." />
+  <meta name="theme-color" content="#a61e2a" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐄</text></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,800&family=Nunito+Sans:wght@400;600;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="demoBanner" class="banner" hidden>
+    <span><strong>Demo mode</strong> — data is saved only in this browser. Add your Firebase settings to <code>js/config.js</code> to go live.</span>
+    <button id="btnSample" type="button">Load sample game</button>
+    <button id="btnReset" type="button">Clear</button>
+  </div>
+
+  <header class="top">
+    <div class="brand">
+      <img src="assets/rules-poster.jpg" alt="" class="brand-img" />
+      <div>
+        <h1>Tinsel Tracker</h1>
+        <p class="sub">The Highland Cow Holiday Game</p>
+      </div>
+    </div>
+    <div class="countdown" id="countdown" aria-live="polite">…</div>
+  </header>
+
+  <!-- Join screen (live mode, first visit) -->
+  <main id="join" class="join" hidden>
+    <div class="card join-card">
+      <img src="assets/rules-poster.jpg" alt="Tinsel the Highland Cow rules poster" class="join-img" />
+      <h2>Join the herd</h2>
+      <p>Enter the neighborhood code to see where Tinsel is and log steals.</p>
+      <form id="joinForm">
+        <label>Your name
+          <input id="jName" required maxlength="40" autocomplete="name" placeholder="e.g. Brendan" />
+        </label>
+        <label>Neighborhood code
+          <input id="jCode" required maxlength="60" autocomplete="off" placeholder="From the group chat" />
+        </label>
+        <p id="jErr" class="err" role="alert"></p>
+        <button class="primary big" type="submit" id="jBtn">Let me in 🐄</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- Main app -->
+  <main id="app" hidden>
+    <section class="hero card" id="hero"></section>
+
+    <button class="primary big log-btn" id="btnLog" type="button">🐄 Log a steal</button>
+
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="map" aria-selected="true">🗺️ Map</button>
+      <button role="tab" data-tab="history">📜 History</button>
+      <button role="tab" data-tab="board">🏆 Standings</button>
+      <button role="tab" data-tab="rules">📋 Rules</button>
+    </nav>
+
+    <section class="panel" data-panel="map">
+      <div class="card map-card">
+        <div id="map" aria-label="Map of Tinsel's travels"></div>
+        <div class="replay">
+          <button id="btnPlay" type="button" aria-label="Replay Tinsel's journey">▶</button>
+          <input id="slider" type="range" min="0" max="0" value="0" aria-label="Step through time" />
+          <span id="sliderLabel" class="slider-label">Now</span>
+        </div>
+        <p class="hint">Drag the slider or press ▶ to watch Tinsel's journey over time. Numbers show the order of each stop.</p>
+      </div>
+    </section>
+
+    <section class="panel" data-panel="history" hidden>
+      <ol class="history" id="history"></ol>
+    </section>
+
+    <section class="panel" data-panel="board" hidden>
+      <div class="card">
+        <h3>Longest time with Tinsel</h3>
+        <ol class="board" id="boardYards"></ol>
+      </div>
+      <div class="card">
+        <h3>Top cow thieves</h3>
+        <ol class="board" id="boardThieves"></ol>
+      </div>
+    </section>
+
+    <section class="panel" data-panel="rules" hidden>
+      <div class="card rules">
+        <img src="assets/rules-poster.jpg" alt="Tinsel the Highland Cow — Neighborhood Holiday Game Rules poster" />
+        <ul>
+          <li>❄️ Keep Tinsel visible in your front yard (no hiding!)</li>
+          <li>✨ Light stakes only — no locks, chains, or tying down.</li>
+          <li>🔴 Get spotted &amp; yelled “CAUGHT!” before reaching the road: drop him &amp; try tomorrow!</li>
+          <li>🛣️ Hit the pavement of the road with Tinsel = safe steal!</li>
+          <li>⛺ No camping out to guard &amp; no instant steal-backs.</li>
+          <li>🏆 Whoever has Tinsel on December 26th at 9:00 AM wins!</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer class="foot">
+      <span id="whoami"></span>
+    </footer>
+  </main>
+
+  <!-- Log dialog -->
+  <dialog id="logDlg">
+    <form id="logForm">
+      <h2>Log a Tinsel move</h2>
+
+      <div class="seg" role="radiogroup" aria-label="Type of move">
+        <label><input type="radio" name="type" value="steal" checked /> <span>Stolen!</span></label>
+        <label><input type="radio" name="type" value="start" /> <span>Starting yard</span></label>
+      </div>
+
+      <label>Where is Tinsel now?
+        <select id="fHouse" required></select>
+      </label>
+
+      <div id="newHouse" class="newhouse" hidden>
+        <label>Yard / family name
+          <input id="fHName" maxlength="60" placeholder="e.g. The Garcias" />
+        </label>
+        <label>Address
+          <input id="fHAddr" maxlength="200" placeholder="e.g. 18 Holly Ln, Springfield" />
+        </label>
+        <div class="row">
+          <button type="button" id="btnGeocode">🔎 Find address</button>
+          <button type="button" id="btnGps">📍 Use my location</button>
+        </div>
+        <div id="pickMap"></div>
+        <small id="pickHint">Tap the map or drag the pin onto the exact yard.</small>
+      </div>
+
+      <label><span id="thiefLabel">Who stole Tinsel?</span>
+        <input id="fThief" maxlength="60" required placeholder="Name of the bandit" />
+      </label>
+
+      <label>When?
+        <input id="fAt" type="datetime-local" required />
+      </label>
+
+      <label>Notes <span class="muted">(optional)</span>
+        <textarea id="fNote" maxlength="500" rows="2" placeholder="How'd it go down?"></textarea>
+      </label>
+
+      <p id="warn" class="warn" role="status"></p>
+      <p id="fErr" class="err" role="alert"></p>
+
+      <div class="actions">
+        <button type="button" id="btnCancel">Cancel</button>
+        <button type="submit" class="primary" id="btnSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

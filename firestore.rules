@@ -1,0 +1,79 @@
+rules_version = '2';
+
+// Tinsel Tracker — Firestore security rules
+// Paste this whole file into Firebase console → Firestore Database → Rules → Publish.
+//
+// How access works:
+//  * Everyone signs in anonymously (no passwords).
+//  * To become a "member", a person must enter the neighborhood code, which must
+//    match the `code` field of the document config/secret (you create it in the console;
+//    nobody can read it from the app).
+//  * Only members can see or log anything, so addresses aren't public on the internet.
+//  * Admins (documents in the `admins` collection whose ID is a Player ID) can delete any entry.
+
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    // Dec 26, 2026 9:00 AM US Eastern (14:00 UTC), in milliseconds.
+    // Change together with GAME.endsAt in js/config.js.
+    function gameEnd() { return timestamp.value(1798293600000); }
+
+    function signedIn() { return request.auth != null; }
+    function isMember() {
+      return signedIn() && exists(/databases/$(db)/documents/members/$(request.auth.uid));
+    }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(db)/documents/admins/$(request.auth.uid));
+    }
+    function gameOpen() { return request.time < gameEnd() || isAdmin(); }
+    function shortText(v, max) { return v is string && v.size() <= max; }
+
+    // The neighborhood code lives here. Managed only in the Firebase console.
+    match /config/{docId} {
+      allow read, write: if false;
+    }
+
+    match /members/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['code', 'name', 'joinedAt'])
+        && request.resource.data.code == get(/databases/$(db)/documents/config/secret).data.code
+        && shortText(request.resource.data.name, 40) && request.resource.data.name.size() > 0;
+      allow update, delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    match /households/{id} {
+      allow read: if isMember();
+      allow create: if isMember() && gameOpen()
+        && request.resource.data.keys().hasOnly(['name', 'address', 'lat', 'lng', 'createdBy', 'createdAt'])
+        && shortText(request.resource.data.name, 60) && request.resource.data.name.size() > 0
+        && shortText(request.resource.data.address, 200)
+        && request.resource.data.lat is number && request.resource.data.lng is number
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    match /moves/{id} {
+      allow read: if isMember();
+      allow create: if isMember() && gameOpen()
+        && request.resource.data.keys().hasOnly(['type', 'householdId', 'householdName', 'lat', 'lng',
+                                                  'thief', 'note', 'at', 'createdBy', 'createdAt'])
+        && request.resource.data.type in ['start', 'steal']
+        && shortText(request.resource.data.householdId, 100)
+        && shortText(request.resource.data.householdName, 60)
+        && shortText(request.resource.data.thief, 60) && request.resource.data.thief.size() > 0
+        && shortText(request.resource.data.note, 500)
+        && request.resource.data.lat is number && request.resource.data.lng is number
+        && request.resource.data.at is timestamp
+        && request.resource.data.createdBy == request.auth.uid;
+      // You can delete your own entries (typos); admins can delete anything.
+      allow delete: if isAdmin() || (isMember() && resource.data.createdBy == request.auth.uid);
+      allow update: if isAdmin();
+    }
+  }
+}
