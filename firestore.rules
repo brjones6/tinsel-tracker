@@ -67,7 +67,12 @@ service cloud.firestore {
       allow read: if isMember();
       allow create: if isMember() && gameOpen()
         && request.resource.data.keys().hasOnly(['type', 'householdId', 'householdName', 'lat', 'lng',
-                                                  'thief', 'note', 'photo', 'at', 'createdBy', 'createdAt'])
+                                                  'thief', 'note', 'photo', 'at',
+                                                  'createdBy', 'createdByName', 'createdAt'])
+        // reporter name must match the player's joined name; report time is set by the server
+        && (!('createdByName' in request.resource.data)
+            || request.resource.data.createdByName == get(/databases/$(db)/documents/members/$(request.auth.uid)).data.name)
+        && request.resource.data.createdAt == request.time
         && (!('photo' in request.resource.data) || request.resource.data.photo is bool)
         && request.resource.data.type in ['start', 'steal']
         && shortText(request.resource.data.householdId, 100)

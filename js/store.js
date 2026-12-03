@@ -76,8 +76,8 @@ async function firebaseStore() {
         fs.query(fs.collection(db, "moves"), fs.orderBy("at")),
         (s) => {
           moves = s.docs.map((d) => {
-            const x = d.data();
-            return { id: d.id, ...x, at: toDate(x.at) };
+            const x = d.data({ serverTimestamps: "estimate" });
+            return { id: d.id, ...x, at: toDate(x.at), createdAt: x.createdAt ? toDate(x.createdAt) : null };
           });
           gotM = true; emit();
         }, fail);
@@ -100,7 +100,7 @@ async function firebaseStore() {
         lat: m.lat, lng: m.lng, thief: m.thief, note: m.note,
         photo: !!m.photoData,
         at: fs.Timestamp.fromDate(m.at),
-        createdBy: uid, createdAt: fs.serverTimestamp(),
+        createdBy: uid, createdByName: member?.name || "", createdAt: fs.serverTimestamp(),
       });
       if (m.photoData) await this.setPhoto(ref.id, m.photoData);
       return ref.id;
@@ -199,7 +199,7 @@ function demoStore() {
   const load = () => {
     try {
       const d = JSON.parse(localStorage.getItem(KEY)) || { households: [], moves: [] };
-      d.moves.forEach((m) => (m.at = new Date(m.at)));
+      d.moves.forEach((m) => { m.at = new Date(m.at); if (m.createdAt) m.createdAt = new Date(m.createdAt); });
       return d;
     } catch { return { households: [], moves: [] }; }
   };
@@ -232,7 +232,7 @@ function demoStore() {
       const { photoData, ...rest } = m;
       const mid = id();
       if (photoData) await this.setPhoto(mid, photoData);
-      data.moves.push({ ...rest, photo: !!photoData, id: mid, createdBy: "demo-user" });
+      data.moves.push({ ...rest, photo: !!photoData, id: mid, createdBy: "demo-user", createdByName: "You", createdAt: new Date() });
       save();
       return mid;
     },
@@ -307,6 +307,7 @@ function demoStore() {
           id: id(), type, thief, note, at: new Date(now - ago),
           householdId: yards[y].id, householdName: yards[y].name,
           lat: yards[y].lat, lng: yards[y].lng, createdBy: "demo-user",
+          createdByName: thief === "Neighborhood committee" ? "You" : thief, createdAt: new Date(now - ago + 25 * 60e3),
         })),
       };
       save();

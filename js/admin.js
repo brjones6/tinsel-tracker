@@ -25,6 +25,7 @@ let store;
 let state = { households: [], moves: [] };
 let pending = null; // newer data held back while you have unsaved edits
 let yardMap, yardLayer, newPin;
+let memberNames = new Map(); // uid -> joined name (for moves logged before names were saved)
 
 boot();
 
@@ -68,6 +69,11 @@ function start() {
   $("#btnPlayers").onclick = loadPlayers;
   $("#btnCsv").onclick = downloadCsv;
   $("#btnJson").onclick = downloadJson;
+
+  store.listMembers().then((list) => {
+    memberNames = new Map(list.map((p) => [p.id, p.name]));
+    if (!$$(".dirty").length) renderMoves();
+  }).catch(() => {});
 
   store.subscribe((data, err) => {
     if (err) { toast("Connection problem: " + errMsg(err)); return; }
@@ -178,6 +184,8 @@ function renderMoves() {
       <label><span class="m-lbl">When</span><input name="at" type="datetime-local" required value="${toLocalInput(m.at)}" /></label>
       <label><span class="m-lbl">Note</span><input name="note" maxlength="500" value="${esc(m.note)}" /></label>
       <span class="ph-cell">${photoCell(m.id, m.photo)}</span>
+      <span class="reported" title="Player ID: ${esc(m.createdBy || "?")}"><span class="m-lbl">Reported</span>
+        <b>${esc(reporterName(m))}</b><small>${m.createdAt ? fmtStamp(m.createdAt) : "—"}</small></span>
       <span class="btns">
         <button type="submit" class="save" disabled>Save</button>
         <button type="button" class="del" title="Delete">🗑</button>
@@ -204,6 +212,9 @@ function renderMoves() {
     });
   });
 }
+
+const reporterName = (m) => m.createdByName || memberNames.get(m.createdBy) || (m.createdBy ? "Unknown player" : "—");
+const fmtStamp = (d) => d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 // ---- per-row photo: add / replace / remove (saved immediately)
 function photoCell(id, has) {
@@ -442,10 +453,11 @@ const stamp = () => new Date().toISOString().slice(0, 10);
 
 function downloadCsv() {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = [["#", "Type", "Yard", "Address", "Stolen by", "When", "Note", "Latitude", "Longitude"]];
+  const rows = [["#", "Type", "Yard", "Address", "Stolen by", "When", "Note", "Latitude", "Longitude", "Reported by", "Reported at", "Reporter Player ID"]];
   sortedMoves().forEach((m, i) => {
     const h = state.households.find((x) => x.id === m.householdId);
-    rows.push([i + 1, m.type, m.householdName, h?.address || "", m.thief, m.at.toLocaleString(), m.note, m.lat, m.lng]);
+    rows.push([i + 1, m.type, m.householdName, h?.address || "", m.thief, m.at.toLocaleString(), m.note, m.lat, m.lng,
+      reporterName(m), m.createdAt ? m.createdAt.toLocaleString() : "", m.createdBy || ""]);
   });
   download(`tinsel-moves-${stamp()}.csv`, "﻿" + rows.map((r) => r.map(cell).join(",")).join("\r\n"), "text/csv");
 }
@@ -454,7 +466,7 @@ function downloadJson() {
   const out = {
     exportedAt: new Date().toISOString(),
     households: state.households.map(({ createdAt, ...h }) => h),
-    moves: sortedMoves().map(({ createdAt, ...m }) => ({ ...m, at: m.at.toISOString() })),
+    moves: sortedMoves().map((m) => ({ ...m, at: m.at.toISOString(), createdAt: m.createdAt ? m.createdAt.toISOString() : null, createdByName: reporterName(m) })),
   };
   download(`tinsel-backup-${stamp()}.json`, JSON.stringify(out, null, 2), "application/json");
 }
