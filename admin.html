@@ -38,6 +38,7 @@
     <nav class="tabs" role="tablist">
       <button role="tab" data-tab="steals" aria-selected="true">🐄 Steals</button>
       <button role="tab" data-tab="yards">🏡 Yards</button>
+      <button role="tab" data-tab="thieves">🦹 Thieves</button>
       <button role="tab" data-tab="players">👥 Players</button>
       <button role="tab" data-tab="backup">💾 Backup</button>
     </nav>
@@ -58,9 +59,10 @@
           <label>Tinsel went to
             <select name="householdId" required></select>
           </label>
-          <label>Stolen by
-            <input name="thief" maxlength="60" required placeholder="Name" />
-          </label>
+          <div>
+            <span class="field-label tight">Stolen by <span class="muted">(everyone in the crew)</span></span>
+            <div id="addThieves"></div>
+          </div>
           <label>When
             <input name="at" type="datetime-local" required />
           </label>
@@ -116,6 +118,28 @@
         <div class="rows yards-rows">
           <div class="row-head"><span>Name</span><span>Address</span><span>Latitude</span><span>Longitude</span><span>Visits</span><span></span></div>
           <div id="yardRows"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- THIEVES -->
+    <section class="panel" data-panel="thieves" hidden>
+      <div class="card migrate-card" id="migrateCard" hidden>
+        <h3>Convert older entries to name tags</h3>
+        <p class="small">These moves were logged with the old one-line “Stolen by” box. Here's how each will be split into separate people. If a split looks wrong, fix that move on the <b>Steals</b> tab first.</p>
+        <ul class="migrate-list" id="migrateList"></ul>
+        <button type="button" class="primary" id="btnMigrate">Convert</button>
+      </div>
+
+      <div class="card">
+        <div class="list-head">
+          <h3>Tinsel stealers <span class="count" id="thiefCount"></span></h3>
+          <input type="search" id="thiefFilter" placeholder="Find a person…" />
+        </div>
+        <p class="muted small">Everyone in a crew gets credit for the steal. Use <b>Rename</b> to fix a typo; renaming someone to a name that already exists <b>merges</b> them into one person across every move.</p>
+        <div class="rows thieves-rows">
+          <div class="row-head"><span>Name</span><span>Steals</span><span>Solo</span><span>With crew</span><span>Usually with</span><span>Most recent</span><span></span></div>
+          <div id="thiefRows"></div>
         </div>
       </div>
     </section>

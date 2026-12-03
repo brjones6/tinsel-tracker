@@ -67,7 +67,7 @@ service cloud.firestore {
       allow read: if isMember();
       allow create: if isMember() && gameOpen()
         && request.resource.data.keys().hasOnly(['type', 'householdId', 'householdName', 'lat', 'lng',
-                                                  'thief', 'note', 'photo', 'at',
+                                                  'thief', 'thieves', 'note', 'photo', 'at',
                                                   'createdBy', 'createdByName', 'createdAt'])
         // reporter name must match the player's joined name; report time is set by the server
         && (!('createdByName' in request.resource.data)
@@ -77,7 +77,13 @@ service cloud.firestore {
         && request.resource.data.type in ['start', 'steal']
         && shortText(request.resource.data.householdId, 100)
         && shortText(request.resource.data.householdName, 60)
-        && shortText(request.resource.data.thief, 60) && request.resource.data.thief.size() > 0
+        // `thief` = names as one line of text (older field, kept in sync);
+        // `thieves` = one entry per person (1–10 names)
+        && shortText(request.resource.data.thief, 700) && request.resource.data.thief.size() > 0
+        && (!('thieves' in request.resource.data)
+            || (request.resource.data.thieves is list
+                && request.resource.data.thieves.size() > 0
+                && request.resource.data.thieves.size() <= 10))
         && shortText(request.resource.data.note, 500)
         && request.resource.data.lat is number && request.resource.data.lng is number
         && request.resource.data.at is timestamp

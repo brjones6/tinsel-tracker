@@ -143,9 +143,11 @@
         <small id="pickHint">Tap the map or drag the pin onto the exact yard.</small>
       </div>
 
-      <label><span id="thiefLabel">Who stole Tinsel?</span>
-        <input id="fThief" maxlength="60" required placeholder="Name of the bandit" />
-      </label>
+      <div class="thief-field">
+        <span class="field-label" id="thiefLabel">Who stole Tinsel?</span>
+        <div id="fThieves"></div>
+        <small class="field-hint">Press Enter or comma after each name. Pick from the list to reuse a name that's already been logged.</small>
+      </div>
 
       <label>When?
         <input id="fAt" type="datetime-local" required />

@@ -1,6 +1,10 @@
 import { GAME } from "./config.js";
 import { createStore, isDemo } from "./store.js";
 import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
+import { thievesOf, fmtNames, nameIndex, normKey } from "./names.js";
+import { createTagInput } from "./tags.js";
+
+const whoStole = (m) => fmtNames(thievesOf(m));
 
 // ------------------------------------------------------------ helpers
 const $ = (s) => document.querySelector(s);
@@ -227,7 +231,7 @@ function stopReplay() {
 function captionFor(id) {
   const m = state.moves.find((x) => x.id === id);
   if (!m) return "";
-  return `${m.householdName} · ${m.type === "start" ? "Starting yard" : "stolen by " + m.thief} · ${fmtWhen(m.at)}`;
+  return `${m.householdName} · ${m.type === "start" ? "Starting yard" : "stolen by " + whoStole(m)} · ${fmtWhen(m.at)}`;
 }
 
 function renderStepInfo(tl, upto) {
@@ -249,7 +253,7 @@ function renderStepInfo(tl, upto) {
     <div>
       <div class="step-title"><span class="step-n" style="background:${color(m.householdId)}">#${m.n}</span>
         ${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${esc(m.householdName)}</b>${replayStep == null ? ' <span class="pill">Now</span>' : ""}</div>
-      <div class="muted">${m.type === "start" ? "Game kickoff" : `Stolen by <b>${esc(m.thief)}</b>`} · ${fmtWhen(m.at)} · held ${fmtDur(m.held)}</div>
+      <div class="muted">${m.type === "start" ? "Game kickoff" : `Stolen by <b>${esc(whoStole(m))}</b>`} · ${fmtWhen(m.at)} · held ${fmtDur(m.held)}</div>
       ${m.note ? `<div class="step-note">“${esc(m.note)}”</div>` : ""}
     </div>`;
   fillPhotos(el, store);
@@ -313,7 +317,7 @@ function renderMap(tl, follow = false) {
       icon: L.divIcon({ className: "", html, iconSize: [w, isCur ? 46 : 26], iconAnchor: [w / 2, isCur ? 40 : 13] }),
     }).addTo(layer);
     mk.bindPopup(`<b>${esc(v0.householdName)}</b>${isCur ? ` <span class="pill">${COW} is here</span>` : ""}
-      <ul class="pop">${visits.map((v) => `<li>#${v.n} · ${fmtWhen(v.at)}<br><small>${v.type === "start" ? "Starting yard" : "Stolen by " + esc(v.thief)} · held ${fmtDur(v.held)}</small>
+      <ul class="pop">${visits.map((v) => `<li>#${v.n} · ${fmtWhen(v.at)}<br><small>${v.type === "start" ? "Starting yard" : "Stolen by " + esc(whoStole(v))} · held ${fmtDur(v.held)}</small>
         ${v.photo ? `<button type="button" class="ph ph-loading pop-ph" data-open-photo="${esc(v.id)}" aria-label="View photo"><img data-photo="${esc(v.id)}" alt="" /></button>` : ""}</li>`).join("")}</ul>`);
   });
 
@@ -357,7 +361,7 @@ function renderHistory(tl) {
       <div class="num">#${m.n}</div>
       <div class="body">
         <div class="line1">${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${esc(m.householdName)}</b></div>
-        <div class="line2">${m.type === "start" ? "Game kickoff" : `Stolen by <b>${esc(m.thief)}</b>`} · ${fmtWhen(m.at)}</div>
+        <div class="line2">${m.type === "start" ? "Game kickoff" : `Stolen by <b>${esc(whoStole(m))}</b>`} · ${fmtWhen(m.at)}</div>
         <div class="line3">${m.current && !gameOver() ? `<span class="pill">Holding now · ${fmtDur(m.held)}</span>` : `Held ${fmtDur(m.held)}`}</div>
         ${m.note ? `<p class="note">“${esc(m.note)}”</p>` : ""}
         ${photoActions(m)}
@@ -496,15 +500,22 @@ function renderBoard(tlAll) {
       <small class="muted">${y.visits} time${y.visits === 1 ? "" : "s"} with ${COW}</small></li>`).join("")
     : `<li class="muted">No data yet.</li>`;
 
+  // Every person in a crew gets credit for the steal.
   const thieves = new Map();
   tl.filter((m) => m.type === "steal").forEach((m) => {
-    const k = m.thief.trim().toLowerCase();
-    const t = thieves.get(k) || { name: m.thief.trim(), n: 0 };
-    t.n++; thieves.set(k, t);
+    const crew = thievesOf(m);
+    crew.forEach((name) => {
+      const k = normKey(name);
+      const t = thieves.get(k) || { name, n: 0, solo: 0 };
+      t.n++; if (crew.length === 1) t.solo++;
+      thieves.set(k, t);
+    });
   });
-  const ts = [...thieves.values()].sort((a, b) => b.n - a.n);
+  const ts = [...thieves.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
   $("#boardThieves").innerHTML = ts.length ? ts.map((t, i) => `<li class="bar-row">
-      <span>${["🥇", "🥈", "🥉"][i] || "🐾"} ${esc(t.name)}</span><b>${t.n} steal${t.n === 1 ? "" : "s"}</b></li>`).join("")
+      <span>${["🥇", "🥈", "🥉"][i] || "🐾"} ${esc(t.name)}
+        <small class="muted">${t.solo === t.n ? "solo" : t.solo ? `${t.solo} solo · ${t.n - t.solo} with a crew` : "with a crew"}</small></span>
+      <b>${t.n} steal${t.n === 1 ? "" : "s"}</b></li>`).join("")
     : `<li class="muted">No steals yet.</li>`;
 }
 
@@ -534,6 +545,7 @@ function tickCountdown() {
 // ------------------------------------------------------------ log dialog
 let pickMap, pickMarker, picked = null;
 let photoData = null;
+let thiefTags;
 
 function initLogDialog() {
   const dlg = $("#logDlg");
@@ -545,6 +557,15 @@ function initLogDialog() {
   $("#btnGeocode").onclick = geocode;
   $("#btnGps").onclick = useGps;
   $("#logForm").onsubmit = onSave;
+  // Suggestions come from names already logged (leaving out the secret current steal).
+  thiefTags = createTagInput($("#fThieves"), {
+    label: "Who stole Tinsel",
+    placeholder: "Type a name, pick a suggestion…",
+    suggest: () => {
+      const secretId = timeline().find(isSecret)?.id;
+      return nameIndex(state.moves.filter((m) => m.id !== secretId));
+    },
+  });
   $("#fPhoto").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -578,7 +599,7 @@ function openLog() {
     .map((h) => `<option value="${esc(h.id)}">${esc(h.name)}${h.address ? " — " + esc(h.address) : ""}</option>`);
   $("#fHouse").innerHTML = `<option value="" disabled selected>Choose a yard…</option>${opts.join("")}<option value="__new">➕ A new yard…</option>`;
   if (!state.households.length) $("#fHouse").value = "__new";
-  $("#fThief").value = store.member?.name || "";
+  thiefTags.set(store.member?.name ? [store.member.name] : []);
   $("#fAt").value = toLocalInput(new Date());
   onTypeChange();
   $("#logDlg").showModal();
@@ -594,7 +615,7 @@ function clearPhoto() {
 
 function onTypeChange() {
   const start = $('input[name="type"]:checked').value === "start";
-  $("#thiefLabel").textContent = start ? "Who placed Tinsel?" : `Who stole ${COW}?`;
+  $("#thiefLabel").textContent = start ? "Who placed Tinsel?" : `Who stole ${COW}? (add everyone in the crew)`;
   updateWarnings();
 }
 
@@ -670,12 +691,13 @@ async function onSave(e) {
   const err = $("#fErr");
   err.textContent = "";
   const type = $('input[name="type"]:checked').value;
-  const thief = $("#fThief").value.trim();
+  thiefTags.commit();
+  const thieves = thiefTags.get();
   const note = $("#fNote").value.trim();
   const at = new Date($("#fAt").value);
   let hid = $("#fHouse").value;
   if (!hid) { err.textContent = "Choose where Tinsel is now."; return; }
-  if (!thief) { err.textContent = "Who did it?"; return; }
+  if (!thieves.length) { err.textContent = "Who did it? Add at least one name."; thiefTags.focus(); return; }
   if (isNaN(at)) { err.textContent = "Pick a valid time."; return; }
 
   $("#btnSave").disabled = true;
@@ -691,7 +713,7 @@ async function onSave(e) {
       h = state.households.find((x) => x.id === hid);
     }
     $("#btnSave").textContent = photoData ? "Uploading…" : "Saving…";
-    await store.addMove({ type, householdId: hid, householdName: h.name, lat: h.lat, lng: h.lng, thief, note, at, photoData });
+    await store.addMove({ type, householdId: hid, householdName: h.name, lat: h.lat, lng: h.lng, thieves, note, at, photoData });
     $("#logDlg").close();
     replayStep = null;
     toast(type === "start" ? `${COW} is in play! 🎄` : `Moo! ${COW} is now at ${h.name} 🐄`);

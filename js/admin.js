@@ -1,6 +1,11 @@
 import { GAME } from "./config.js";
 import { createStore, isDemo } from "./store.js";
 import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
+import { thievesOf, hasTags, fmtNames, nameIndex, normKey, splitNames, dedupe, cleanName } from "./names.js";
+import { createTagInput } from "./tags.js";
+
+const whoStole = (m) => fmtNames(thievesOf(m));
+const suggestNames = () => nameIndex(state.moves);
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -63,12 +68,14 @@ function start() {
   $("#moveFilter").oninput = renderMoves;
   wirePhotoClicks($("#moveRows"), store, (id) => {
     const m = state.moves.find((x) => x.id === id);
-    return m ? `${m.householdName} · ${m.thief} · ${m.at.toLocaleString()}` : "";
+    return m ? `${m.householdName} · ${whoStole(m)} · ${m.at.toLocaleString()}` : "";
   });
   $("#btnReload").onclick = () => { applyData(pending); };
   $("#btnPlayers").onclick = loadPlayers;
   $("#btnCsv").onclick = downloadCsv;
   $("#btnJson").onclick = downloadJson;
+  $("#thiefFilter").oninput = renderThieves;
+  $("#btnMigrate").onclick = migrateLegacy;
 
   store.listMembers().then((list) => {
     memberNames = new Map(list.map((p) => [p.id, p.name]));
@@ -94,6 +101,7 @@ function renderAll() {
   renderYardOptions();
   renderMoves();
   renderYards();
+  renderThieves();
 }
 
 const sortedMoves = () => [...state.moves].sort((a, b) => a.at - b.at);
@@ -115,6 +123,7 @@ function initTabs() {
 
 // ------------------------------------------------------------ add a move
 let addPhotoData = null;
+let addTags;
 function clearAddPhoto() {
   addPhotoData = null;
   $("#addPreview").hidden = true;
@@ -123,6 +132,7 @@ function clearAddPhoto() {
 
 function initAddMove() {
   const f = $("#addMove");
+  addTags = createTagInput($("#addThieves"), { suggest: suggestNames, placeholder: "Type or pick names…", label: "Stolen by" });
   f.at.value = toLocalInput(new Date());
   f.photo.onchange = async (e) => {
     const file = e.target.files[0];
@@ -142,14 +152,17 @@ function initAddMove() {
     const at = new Date(f.at.value);
     if (!h) return toast("Pick a yard (add new ones on the Yards tab).");
     if (isNaN(at)) return toast("Pick a valid date and time.");
+    addTags.commit();
+    const thieves = addTags.get();
+    if (!thieves.length) return toast("Add at least one name in “Stolen by”.");
     const btn = $("button[type=submit]", f);
     btn.disabled = true;
     try {
       await store.addMove({
         type: f.type.value, householdId: h.id, householdName: h.name, lat: h.lat, lng: h.lng,
-        thief: f.thief.value.trim(), note: f.note.value.trim(), at, photoData: addPhotoData,
+        thieves, note: f.note.value.trim(), at, photoData: addPhotoData,
       });
-      f.thief.value = ""; f.note.value = "";
+      addTags.set([]); f.note.value = "";
       clearAddPhoto();
       toast(`Added: ${h.name}`);
     } catch (err) { toast("Couldn't add: " + errMsg(err)); }
@@ -168,7 +181,7 @@ function renderMoves() {
   const q = $("#moveFilter").value.trim().toLowerCase();
   const all = sortedMoves().map((m, i) => ({ ...m, n: i + 1 }));
   const list = all.reverse().filter((m) => !q ||
-    [m.householdName, m.thief, m.note].some((v) => String(v || "").toLowerCase().includes(q)));
+    [m.householdName, whoStole(m), m.note].some((v) => String(v || "").toLowerCase().includes(q)));
   $("#moveCount").textContent = `(${state.moves.length})`;
   const box = $("#moveRows");
   if (!list.length) { box.innerHTML = `<p class="muted empty-row">${q ? "No matches." : "No moves yet — add one above."}</p>`; return; }
@@ -180,7 +193,8 @@ function renderMoves() {
         <option value="start"${m.type === "start" ? " selected" : ""}>Start</option></select></label>
       <label><span class="m-lbl">Yard</span><select name="householdId">${yardOptions(m.householdId)}
         ${state.households.some((h) => h.id === m.householdId) ? "" : `<option value="${esc(m.householdId)}" selected>${esc(m.householdName)} (deleted)</option>`}</select></label>
-      <label><span class="m-lbl">Stolen by</span><input name="thief" maxlength="60" required value="${esc(m.thief)}" /></label>
+      <div class="thief-cell"><span class="m-lbl">Stolen by</span><div class="row-tags"></div>
+        ${hasTags(m) ? "" : `<small class="legacy" title="Logged with the old one-line box as “${esc(m.thief)}”. Saving this row (or converting on the Thieves tab) stores it as tags.">from old text</small>`}</div>
       <label><span class="m-lbl">When</span><input name="at" type="datetime-local" required value="${toLocalInput(m.at)}" /></label>
       <label><span class="m-lbl">Note</span><input name="note" maxlength="500" value="${esc(m.note)}" /></label>
       <span class="ph-cell">${photoCell(m.id, m.photo)}</span>
@@ -197,12 +211,17 @@ function renderMoves() {
     const m = state.moves.find((x) => x.id === row.dataset.id);
     row.oninput = row.onchange = (e) => { if (e.target.type !== "file") markDirty(row); };
     wirePhotoCell($(".ph-cell", row), m);
+    const tags = createTagInput($(".row-tags", row), { suggest: suggestNames, placeholder: "Add name…", label: "Stolen by" });
+    tags.set(thievesOf(m));
     row.onsubmit = async (e) => {
       e.preventDefault();
       const h = state.households.find((x) => x.id === row.householdId.value);
       const at = new Date(row.at.value);
       if (isNaN(at)) return toast("Invalid date.");
-      const patch = { type: row.type.value, thief: row.thief.value.trim(), note: row.note.value.trim(), at };
+      tags.commit();
+      const thieves = tags.get();
+      if (!thieves.length) return toast("Add at least one name in “Stolen by”.");
+      const patch = { type: row.type.value, thieves, note: row.note.value.trim(), at };
       if (h && h.id !== m.householdId) Object.assign(patch, { householdId: h.id, householdName: h.name, lat: h.lat, lng: h.lng });
       await saveRow(row, () => store.updateMove(m.id, patch), "Move updated");
     };
@@ -405,6 +424,117 @@ function renderYards() {
   });
 }
 
+// ------------------------------------------------------------ thieves
+function thiefStats() {
+  const map = new Map();
+  const moves = sortedMoves();
+  moves.forEach((m) => {
+    const crew = thievesOf(m);
+    crew.forEach((name) => {
+      const k = normKey(name);
+      const t = map.get(k) || { key: k, name, steals: 0, solo: 0, crew: 0, placed: 0, partners: new Map(), last: null, moves: 0 };
+      t.name = name; // latest spelling wins
+      t.moves++;
+      if (m.type === "steal") {
+        t.steals++;
+        crew.length === 1 ? t.solo++ : t.crew++;
+        crew.forEach((o) => { if (normKey(o) !== k) t.partners.set(o, (t.partners.get(o) || 0) + 1); });
+        t.last = m;
+      } else t.placed++;
+      map.set(k, t);
+    });
+  });
+  return [...map.values()].sort((a, b) => b.steals - a.steals || a.name.localeCompare(b.name));
+}
+
+function renderThieves() {
+  // older free-text entries waiting to be converted
+  const legacy = sortedMoves().map((m, i) => ({ ...m, n: i + 1 })).filter((m) => !hasTags(m) && m.thief);
+  $("#migrateCard").hidden = !legacy.length;
+  if (legacy.length) {
+    $("#migrateList").innerHTML = legacy.map((m) => `<li><span class="n">#${m.n}</span> <span class="old">“${esc(m.thief)}”</span> →
+      ${splitNames(m.thief).map((n) => `<span class="tag static">${esc(n)}</span>`).join(" ")}</li>`).join("");
+    $("#btnMigrate").textContent = `Convert ${legacy.length} move${legacy.length === 1 ? "" : "s"}`;
+  }
+
+  const q = normKey($("#thiefFilter").value);
+  const stats = thiefStats();
+  $("#thiefCount").textContent = `(${stats.length})`;
+  const list = stats.filter((t) => !q || t.key.includes(q));
+  const box = $("#thiefRows");
+  if (!list.length) { box.innerHTML = `<p class="muted empty-row">${q ? "No matches." : "No names logged yet."}</p>`; return; }
+  box.innerHTML = list.map((t) => {
+    const partners = [...t.partners.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([n, c]) => `${esc(n)}${c > 1 ? ` <small>×${c}</small>` : ""}`).join(", ");
+    return `<div class="row-item thief-row" data-key="${esc(t.key)}">
+      <span class="t-name"><b>${esc(t.name)}</b>${t.placed ? ` <small class="muted">(placed ${COW_START_LABEL(t.placed)})</small>` : ""}</span>
+      <span class="stat big"><span class="m-lbl">Steals</span>${t.steals}</span>
+      <span class="stat"><span class="m-lbl">Solo</span>${t.solo}</span>
+      <span class="stat"><span class="m-lbl">With crew</span>${t.crew}</span>
+      <span class="partners"><span class="m-lbl">Usually with</span>${partners || '<span class="muted">—</span>'}</span>
+      <span class="last"><span class="m-lbl">Most recent</span>${t.last ? `${esc(t.last.householdName)}<small>${fmtStamp(t.last.at)}</small>` : '<span class="muted">—</span>'}</span>
+      <span class="btns"><button type="button" class="rename">✏️ Rename</button></span>
+    </div>`;
+  }).join("");
+
+  $$(".thief-row", box).forEach((row) => {
+    const t = list.find((x) => x.key === row.dataset.key);
+    $(".rename", row).onclick = () => startRename(row, t);
+  });
+}
+const COW_START_LABEL = (n) => (n === 1 ? "the starting yard" : `${n} starts`);
+
+function startRename(row, t) {
+  row.classList.add("dirty", "renaming"); // "dirty" holds back live refreshes while typing
+  const cell = $(".t-name", row);
+  cell.innerHTML = `<input class="rename-input" maxlength="60" value="${esc(t.name)}" aria-label="New name" />
+    <small class="rename-hint muted"></small>`;
+  $(".btns", row).innerHTML = `<button type="button" class="save" disabled>Save</button><button type="button" class="cancel">Cancel</button>`;
+  const input = $(".rename-input", cell), hint = $(".rename-hint", cell), save = $(".save", row);
+  const others = thiefStats().filter((x) => x.key !== t.key);
+  const update = () => {
+    const nn = cleanName(input.value), k = normKey(nn);
+    const target = others.find((x) => x.key === k);
+    save.disabled = !nn || nn === t.name;
+    save.textContent = target ? "Merge" : "Save";
+    hint.textContent = target ? `Will merge into “${target.name}” (${target.steals} steal${target.steals === 1 ? "" : "s"}).` : "";
+  };
+  input.oninput = update;
+  input.onkeydown = (e) => { if (e.key === "Enter" && !save.disabled) save.click(); if (e.key === "Escape") cancel(); };
+  const cancel = () => { row.classList.remove("dirty", "renaming"); if (pending) applyData(pending); else renderThieves(); };
+  $(".cancel", row).onclick = cancel;
+  save.onclick = async () => {
+    const nn = cleanName(input.value);
+    const target = others.find((x) => x.key === normKey(nn));
+    const finalName = target ? target.name : nn;
+    const updates = state.moves
+      .filter((m) => thievesOf(m).some((n) => normKey(n) === t.key))
+      .map((m) => ({ id: m.id, patch: { thieves: dedupe(thievesOf(m).map((n) => (normKey(n) === t.key ? finalName : n))) } }));
+    save.disabled = true; save.textContent = "Saving…";
+    try {
+      await store.bulkUpdateMoves(updates);
+      row.classList.remove("dirty", "renaming");
+      toast(target ? `Merged “${t.name}” into “${finalName}” (${updates.length} moves)` : `Renamed to “${finalName}” in ${updates.length} move${updates.length === 1 ? "" : "s"}`);
+      if (pending) applyData(pending); else renderThieves();
+    } catch (err) {
+      toast("Couldn't rename: " + errMsg(err));
+      update();
+    }
+  };
+  input.focus(); input.select();
+}
+
+async function migrateLegacy() {
+  const legacy = state.moves.filter((m) => !hasTags(m) && m.thief);
+  const btn = $("#btnMigrate");
+  btn.disabled = true; btn.textContent = "Converting…";
+  try {
+    await store.bulkUpdateMoves(legacy.map((m) => ({ id: m.id, patch: { thieves: splitNames(m.thief) } })));
+    toast(`Converted ${legacy.length} move${legacy.length === 1 ? "" : "s"} to name tags`);
+  } catch (err) { toast("Couldn't convert: " + errMsg(err)); }
+  finally { btn.disabled = false; renderThieves(); }
+}
+
 // ------------------------------------------------------------ players
 async function loadPlayers() {
   const box = $("#playerRows");
@@ -453,11 +583,11 @@ const stamp = () => new Date().toISOString().slice(0, 10);
 
 function downloadCsv() {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = [["#", "Type", "Yard", "Address", "Stolen by", "When", "Note", "Latitude", "Longitude", "Reported by", "Reported at", "Reporter Player ID"]];
+  const rows = [["#", "Type", "Yard", "Address", "Stolen by", "When", "Note", "Latitude", "Longitude", "Reported by", "Reported at", "Reporter Player ID", "Crew size"]];
   sortedMoves().forEach((m, i) => {
     const h = state.households.find((x) => x.id === m.householdId);
-    rows.push([i + 1, m.type, m.householdName, h?.address || "", m.thief, m.at.toLocaleString(), m.note, m.lat, m.lng,
-      reporterName(m), m.createdAt ? m.createdAt.toLocaleString() : "", m.createdBy || ""]);
+    rows.push([i + 1, m.type, m.householdName, h?.address || "", whoStole(m), m.at.toLocaleString(), m.note, m.lat, m.lng,
+      reporterName(m), m.createdAt ? m.createdAt.toLocaleString() : "", m.createdBy || "", thievesOf(m).length]);
   });
   download(`tinsel-moves-${stamp()}.csv`, "﻿" + rows.map((r) => r.map(cell).join(",")).join("\r\n"), "text/csv");
 }
@@ -466,7 +596,7 @@ function downloadJson() {
   const out = {
     exportedAt: new Date().toISOString(),
     households: state.households.map(({ createdAt, ...h }) => h),
-    moves: sortedMoves().map((m) => ({ ...m, at: m.at.toISOString(), createdAt: m.createdAt ? m.createdAt.toISOString() : null, createdByName: reporterName(m) })),
+    moves: sortedMoves().map((m) => ({ ...m, at: m.at.toISOString(), createdAt: m.createdAt ? m.createdAt.toISOString() : null, createdByName: reporterName(m), thieves: thievesOf(m) })),
   };
   download(`tinsel-backup-${stamp()}.json`, JSON.stringify(out, null, 2), "application/json");
 }

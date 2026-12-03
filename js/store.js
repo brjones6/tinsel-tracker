@@ -1,6 +1,14 @@
 // Data layer. Uses Firebase (Firestore + anonymous Auth) when configured,
 // otherwise a local "demo" store kept in this browser's localStorage.
 import { firebaseConfig, GAME } from "./config.js";
+import { dedupe, fmtNames } from "./names.js";
+
+// Moves carry `thieves` (array, one per person) plus the older `thief` text, kept in sync.
+function withThieves(m) {
+  if (!Array.isArray(m.thieves)) return m;
+  const thieves = dedupe(m.thieves).slice(0, 10);
+  return { ...m, thieves, thief: fmtNames(thieves) };
+}
 
 const SDK = "https://www.gstatic.com/firebasejs/13.4.0";
 
@@ -95,9 +103,10 @@ async function firebaseStore() {
     // Returns the new move's id. If m.photoData (a compressed JPEG data URL) is given,
     // the photo is saved in photos/{moveId}.
     async addMove(m) {
+      m = withThieves(m);
       const ref = await fs.addDoc(fs.collection(db, "moves"), {
         type: m.type, householdId: m.householdId, householdName: m.householdName,
-        lat: m.lat, lng: m.lng, thief: m.thief, note: m.note,
+        lat: m.lat, lng: m.lng, thief: m.thief, thieves: m.thieves, note: m.note,
         photo: !!m.photoData,
         at: fs.Timestamp.fromDate(m.at),
         createdBy: uid, createdByName: member?.name || "", createdAt: fs.serverTimestamp(),
@@ -143,9 +152,18 @@ async function firebaseStore() {
 
     // ---------- admin-only operations (enforced by firestore.rules)
     async updateMove(id, patch) {
-      const p = { ...patch };
+      const p = withThieves({ ...patch });
       if (p.at instanceof Date) p.at = fs.Timestamp.fromDate(p.at);
       await fs.updateDoc(fs.doc(db, "moves", id), p);
+    },
+
+    // [{ id, patch }] — used for renaming/merging thieves and converting old entries
+    async bulkUpdateMoves(list) {
+      for (let i = 0; i < list.length; i += 400) {
+        const batch = fs.writeBatch(db);
+        list.slice(i, i + 400).forEach(({ id, patch }) => batch.update(fs.doc(db, "moves", id), withThieves({ ...patch })));
+        await batch.commit();
+      }
     },
 
     // Renaming or moving a yard also updates every move that points at it.
@@ -229,7 +247,7 @@ function demoStore() {
       return hid;
     },
     async addMove(m) {
-      const { photoData, ...rest } = m;
+      const { photoData, ...rest } = withThieves(m);
       const mid = id();
       if (photoData) await this.setPhoto(mid, photoData);
       data.moves.push({ ...rest, photo: !!photoData, id: mid, createdBy: "demo-user", createdByName: "You", createdAt: new Date() });
@@ -259,7 +277,13 @@ function demoStore() {
       try { localStorage.removeItem(PKEY + mid); } catch {}
     },
     async updateMove(mid, patch) {
+      patch = withThieves({ ...patch });
       data.moves = data.moves.map((m) => (m.id === mid ? { ...m, ...patch } : m));
+      save();
+    },
+    async bulkUpdateMoves(list) {
+      const byId = new Map(list.map(({ id, patch }) => [id, withThieves({ ...patch })]));
+      data.moves = data.moves.map((m) => (byId.has(m.id) ? { ...m, ...byId.get(m.id) } : m));
       save();
     },
     async updateHousehold(hid, patch) {
@@ -293,21 +317,23 @@ function demoStore() {
         id: id(), name, address, lat: lat0 + dl, lng: lng0 + dg, createdBy: "demo-user",
       }));
       const now = Date.now(), H = 3600e3;
+      // [yard, type, thieves (array = tags; string = an old free-text entry), hours ago, note]
       const plan = [
-        [0, "start", "Neighborhood committee", 170 * H, "Game on! 🎄"],
-        [1, "steal", "Maria G.", 140 * H, "Grabbed at dusk, made it to the road."],
-        [2, "steal", "Jun Park", 101 * H, ""],
-        [3, "steal", "Chidi O.", 75 * H, "Sneaky 6 AM steal."],
-        [1, "steal", "Maria G.", 40 * H, "Back again!"],
-        [4, "steal", "The Miller kids", 9 * H, "Caught once, succeeded the next night."],
+        [0, "start", ["Neighborhood committee"], 170 * H, "Game on! 🎄"],
+        [1, "steal", ["Maria G.", "Luis G."], 140 * H, "Grabbed at dusk, made it to the road."],
+        [2, "steal", "Jun Park & Chidi O.", 101 * H, ""],
+        [3, "steal", ["Chidi O."], 75 * H, "Sneaky 6 AM steal."],
+        [1, "steal", ["Maria G."], 40 * H, "Back again!"],
+        [4, "steal", ["Ella Miller", "Sam Miller", "Jun Park"], 9 * H, "Caught once, succeeded the next night."],
       ];
       data = {
         households: yards,
-        moves: plan.map(([y, type, thief, ago, note]) => ({
-          id: id(), type, thief, note, at: new Date(now - ago),
+        moves: plan.map(([y, type, who, ago, note]) => ({
+          id: id(), type, note, at: new Date(now - ago),
+          ...(Array.isArray(who) ? { thieves: who, thief: fmtNames(who) } : { thief: who }),
           householdId: yards[y].id, householdName: yards[y].name,
           lat: yards[y].lat, lng: yards[y].lng, createdBy: "demo-user",
-          createdByName: thief === "Neighborhood committee" ? "You" : thief, createdAt: new Date(now - ago + 25 * 60e3),
+          createdByName: "You", createdAt: new Date(now - ago + 25 * 60e3),
         })),
       };
       save();
