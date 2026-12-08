@@ -323,7 +323,7 @@ function renderMap(tl, follow = false) {
 
   if (follow && lastVisible) {
     if (!map.getBounds().pad(-0.15).contains([lastVisible.lat, lastVisible.lng])) map.panTo([lastVisible.lat, lastVisible.lng]);
-  } else if (!fitted) {
+  } else if (!fitted && map.getContainer().offsetWidth > 0) { // wait until the Map tab is visible
     fitted = true;
     const pts = tl.filter((m) => !isSecret(m)).map((m) => [m.lat, m.lng]);
     const b = L.latLngBounds(pts);
@@ -527,7 +527,7 @@ function initTabs() {
     b.onclick = () => {
       $$(".tabs [data-tab]").forEach((x) => x.setAttribute("aria-selected", x === b));
       $$("[data-panel]").forEach((p) => (p.hidden = p.dataset.panel !== b.dataset.tab));
-      if (b.dataset.tab === "map") setTimeout(() => map.invalidateSize(), 50);
+      if (b.dataset.tab === "map") setTimeout(() => { map.invalidateSize(); renderMap(timeline()); }, 50);
     };
   });
 }
