@@ -57,13 +57,17 @@
     <button class="primary big log-btn" id="btnLog" type="button">🐄 Log a steal</button>
 
     <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="map" aria-selected="true">🗺️ Map</button>
-      <button role="tab" data-tab="history">📜 History</button>
+      <button role="tab" data-tab="history" aria-selected="true">📜 History</button>
+      <button role="tab" data-tab="map">🗺️ Map</button>
       <button role="tab" data-tab="board">🏆 Standings</button>
       <button role="tab" data-tab="rules">📋 Rules</button>
     </nav>
 
-    <section class="panel" data-panel="map">
+    <section class="panel" data-panel="history">
+      <ol class="history" id="history"></ol>
+    </section>
+
+    <section class="panel" data-panel="map" hidden>
       <div class="card map-card">
         <div id="map" aria-label="Map of Tinsel's travels"></div>
         <div class="replay">
@@ -78,10 +82,6 @@
         <div id="stepInfo" class="step-info"></div>
         <p class="hint">Press ⏮ / ⏭ to step through each move, ▶ to play the whole journey, or drag the slider. Numbers show the order of each stop.</p>
       </div>
-    </section>
-
-    <section class="panel" data-panel="history" hidden>
-      <ol class="history" id="history"></ol>
     </section>
 
     <section class="panel" data-panel="board" hidden>
