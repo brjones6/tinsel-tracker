@@ -1,13 +1,58 @@
 // Data layer. Uses Firebase (Firestore + anonymous Auth) when configured,
 // otherwise a local "demo" store kept in this browser's localStorage.
+//
+// Each move is stored in two Firestore documents with the same id:
+//   moves/{id}    public:  type, at, createdAt, photo, revealBy, cancelled (+ cancelledAt, cancelledByName)
+//   secrets/{id}  private: householdId, householdName, lat, lng, thief, thieves, note, createdBy, createdByName
+// firestore.rules only lets a player read a secret 24 hours after the NEXT steal was logged
+// (moves/{id}.revealBy = that steal's id), or if they logged it, or after the game ends.
+// subscribe() hands the app merged moves: the public fields, plus the private ones when
+// they're readable (`details: true`). Moves logged before this split (`legacy: true`) still
+// have everything in moves/{id} until an admin opens the app, which migrates them.
 import { firebaseConfig, GAME } from "./config.js";
 import { dedupe, fmtNames } from "./names.js";
+
+// Keep in sync with revealDelay() in firestore.rules.
+export const REVEAL_DELAY_HOURS = 24;
+const DELAY = REVEAL_DELAY_HOURS * 3600e3;
+
+const PUBLIC_KEYS = ["type", "at"];
+const SECRET_KEYS = ["householdId", "householdName", "lat", "lng", "thief", "thieves", "note", "createdBy", "createdByName"];
 
 // Moves carry `thieves` (array, one per person) plus the older `thief` text, kept in sync.
 function withThieves(m) {
   if (!Array.isArray(m.thieves)) return m;
   const thieves = dedupe(m.thieves).slice(0, 10);
   return { ...m, thieves, thief: fmtNames(thieves) };
+}
+
+// ---------------------------------------------------------------- reveal helpers (shared with the app)
+const counting = (m, byId) => {
+  const by = m.revealBy && byId.get(m.revealBy);
+  return !!by && !by.cancelled;
+};
+
+// When a move's details become public, or null if its 24-hour countdown hasn't started.
+export function revealTime(m, byId) {
+  if (m.cancelled || !counting(m, byId)) return null;
+  const by = byId.get(m.revealBy);
+  return by.createdAt ? new Date(by.createdAt.getTime() + DELAY) : null;
+}
+
+// Last moment the person who logged a move can still delete it.
+export const deleteDeadline = (m) => (m.createdAt ? new Date(m.createdAt.getTime() + DELAY) : null);
+
+// For a new move at time `at`: which earlier move's 24-hour countdown it starts,
+// and whether it's back-dated (then it reveals itself 24 hours after being logged).
+export function planReveal(moves, at) {
+  const byId = new Map(moves.map((m) => [m.id, m]));
+  const live = moves.filter((m) => !m.cancelled).sort((a, b) => a.at - b.at);
+  const before = live.filter((m) => m.at <= at);
+  const prev = before[before.length - 1];
+  return {
+    revealPrevId: prev && !prev.legacy && !counting(prev, byId) ? prev.id : null,
+    selfReveal: live.some((m) => m.at > at),
+  };
 }
 
 const SDK = "https://www.gstatic.com/firebasejs/13.4.0";
@@ -50,8 +95,13 @@ async function firebaseStore() {
   }
   await loadMembership();
 
-  const photoCache = new Map(); // moveId -> Promise<dataUrl|null>
-  const toDate = (v) => (v && v.toDate ? v.toDate() : v ? new Date(v) : new Date());
+  const photoCache = new Map(); // moveId -> Promise<{data, createdBy}|null>
+  const toDate = (v) => (v && v.toDate ? v.toDate() : v ? new Date(v) : null);
+  const endMs = new Date(GAME.endsAt).getTime();
+  const gameOver = () => Date.now() >= endMs;
+  let latestMoves = []; // last merged list, for planning reveals and admin repairs
+
+  const pickSecret = (m) => Object.fromEntries(SECRET_KEYS.filter((k) => m[k] !== undefined).map((k) => [k, m[k]]));
 
   return {
     mode: "firebase",
@@ -73,9 +123,66 @@ async function firebaseStore() {
     },
 
     subscribe(cb) {
-      let households = [], moves = [], gotH = false, gotM = false;
-      const emit = () => gotH && gotM && cb({ households, moves });
+      let households = [], pub = [], gotH = false, gotM = false;
+      const details = new Map();  // moveId -> secret data
+      const docSubs = new Map();  // moveId -> unsubscribe (one per revealed move)
+      const retryAt = new Map();  // moveId -> ms (after a permission error, e.g. clock skew)
+      let bulk = null;            // admins / after the game: one listener on all secrets
+      let mine = null;            // players: their own secrets
+
+      const merge = () => pub.map((p) => {
+        const legacy = !("cancelled" in p);
+        const d = legacy ? null : details.get(p.id);
+        const m = { ...p, ...(d || {}), id: p.id, legacy, details: legacy || !!d };
+        m.mine = !!uid && m.createdBy === uid;
+        return m;
+      });
+      const emit = () => {
+        if (!gotH || !gotM) return;
+        latestMoves = merge();
+        cb({ households, moves: latestMoves });
+      };
       const fail = (err) => cb(null, err);
+
+      const startBulk = () => {
+        if (bulk) return;
+        mine?.(); mine = null;
+        docSubs.forEach((off) => off()); docSubs.clear();
+        bulk = fs.onSnapshot(fs.collection(db, "secrets"), (s) => {
+          details.clear();
+          s.docs.forEach((d) => details.set(d.id, d.data()));
+          emit();
+        }, fail);
+      };
+
+      // Players: listen to each move whose details should be readable by now.
+      const syncDocs = () => {
+        if (admin || gameOver()) return startBulk();
+        const byId = new Map(pub.map((p) => [p.id, p]));
+        const now = Date.now();
+        const want = new Set(pub.filter((p) => {
+          if (!("cancelled" in p)) return false;
+          const t = revealTime(p, byId);
+          return t && t.getTime() <= now && (retryAt.get(p.id) || 0) <= now;
+        }).map((p) => p.id));
+        docSubs.forEach((off, id) => {
+          if (want.has(id)) return;
+          off(); docSubs.delete(id);
+          const own = details.get(id)?.createdBy === uid;
+          if (!own) details.delete(id);
+        });
+        want.forEach((id) => {
+          if (docSubs.has(id)) return;
+          docSubs.set(id, fs.onSnapshot(fs.doc(db, "secrets", id), (d) => {
+            if (d.exists()) details.set(id, d.data()); else details.delete(id);
+            emit();
+          }, () => {
+            docSubs.get(id)?.(); docSubs.delete(id);
+            retryAt.set(id, Date.now() + 60e3);
+          }));
+        });
+      };
+
       const u1 = fs.onSnapshot(fs.collection(db, "households"), (s) => {
         households = s.docs.map((d) => ({ id: d.id, ...d.data() }));
         gotH = true; emit();
@@ -83,13 +190,34 @@ async function firebaseStore() {
       const u2 = fs.onSnapshot(
         fs.query(fs.collection(db, "moves"), fs.orderBy("at")),
         (s) => {
-          moves = s.docs.map((d) => {
+          pub = s.docs.map((d) => {
             const x = d.data({ serverTimestamps: "estimate" });
-            return { id: d.id, ...x, at: toDate(x.at), createdAt: x.createdAt ? toDate(x.createdAt) : null };
+            return {
+              id: d.id, ...x, at: toDate(x.at), createdAt: toDate(x.createdAt),
+              ...(x.cancelledAt && { cancelledAt: toDate(x.cancelledAt) }),
+            };
           });
-          gotM = true; emit();
+          gotM = true;
+          syncDocs();
+          emit();
         }, fail);
-      return () => { u1(); u2(); };
+
+      if (admin || gameOver()) startBulk();
+      else if (uid) {
+        mine = fs.onSnapshot(fs.query(fs.collection(db, "secrets"), fs.where("createdBy", "==", uid)), (s) => {
+          s.docChanges().forEach((c) => {
+            if (c.type === "removed") details.delete(c.doc.id);
+            else details.set(c.doc.id, c.doc.data());
+          });
+          emit();
+        }, (e) => console.warn("own steals:", e));
+      }
+      const timer = setInterval(syncDocs, 30e3); // countdowns finishing, game ending
+
+      return () => {
+        u1(); u2(); bulk?.(); mine?.(); clearInterval(timer);
+        docSubs.forEach((off) => off());
+      };
     },
 
     async addHousehold(h) {
@@ -101,24 +229,36 @@ async function firebaseStore() {
     },
 
     // Returns the new move's id. If m.photoData (a compressed JPEG data URL) is given,
-    // the photo is saved in photos/{moveId}.
+    // the photo is saved in photos/{moveId}. Starts the 24-hour countdown on the move before it.
     async addMove(m) {
       m = withThieves(m);
-      const ref = await fs.addDoc(fs.collection(db, "moves"), {
-        type: m.type, householdId: m.householdId, householdName: m.householdName,
+      const ref = fs.doc(fs.collection(db, "moves"));
+      const { revealPrevId, selfReveal } = planReveal(latestMoves, m.at);
+      const batch = fs.writeBatch(db);
+      batch.set(fs.doc(db, "secrets", ref.id), {
+        householdId: m.householdId, householdName: m.householdName,
         lat: m.lat, lng: m.lng, thief: m.thief, thieves: m.thieves, note: m.note,
-        photo: !!m.photoData,
-        at: fs.Timestamp.fromDate(m.at),
-        createdBy: uid, createdByName: member?.name || "", createdAt: fs.serverTimestamp(),
+        createdBy: uid, createdByName: member?.name || "",
       });
-      if (m.photoData) await this.setPhoto(ref.id, m.photoData);
+      batch.set(ref, {
+        type: m.type, at: fs.Timestamp.fromDate(m.at), photo: !!m.photoData,
+        createdAt: fs.serverTimestamp(), revealBy: selfReveal ? ref.id : null, cancelled: false,
+      });
+      if (revealPrevId) batch.update(fs.doc(db, "moves", revealPrevId), { revealBy: ref.id });
+      await batch.commit();
+      if (m.photoData) {
+        try { await this.setPhoto(ref.id, m.photoData); }
+        catch (e) { await this.setPhotoFlag(ref.id, false).catch(() => {}); throw e; }
+      }
       return ref.id;
     },
 
-    async deleteMove(id) {
-      await fs.deleteDoc(fs.doc(db, "photos", id)).catch(() => {});
-      photoCache.delete(id);
-      await fs.deleteDoc(fs.doc(db, "moves", id));
+    // Players: soft-delete your own move (within 24 hours). It stays in History as a deleted steal,
+    // and the 24-hour reveal it started is cancelled.
+    async withdrawMove(id) {
+      await fs.updateDoc(fs.doc(db, "moves", id), {
+        cancelled: true, cancelledAt: fs.serverTimestamp(), cancelledByName: member?.name || "",
+      });
     },
 
     // ---------- photos (stored as compressed JPEG data URLs, one doc per move)
@@ -154,14 +294,39 @@ async function firebaseStore() {
     async updateMove(id, patch) {
       const p = withThieves({ ...patch });
       if (p.at instanceof Date) p.at = fs.Timestamp.fromDate(p.at);
-      await fs.updateDoc(fs.doc(db, "moves", id), p);
+      const pubPatch = Object.fromEntries(PUBLIC_KEYS.filter((k) => k in p).map((k) => [k, p[k]]));
+      if ("cancelled" in p) {
+        pubPatch.cancelled = p.cancelled;
+        if (!p.cancelled) { pubPatch.cancelledAt = fs.deleteField(); pubPatch.cancelledByName = fs.deleteField(); }
+      }
+      const secPatch = pickSecret(p);
+      const batch = fs.writeBatch(db);
+      if (Object.keys(pubPatch).length) batch.update(fs.doc(db, "moves", id), pubPatch);
+      if (Object.keys(secPatch).length) batch.set(fs.doc(db, "secrets", id), secPatch, { merge: true });
+      await batch.commit();
+    },
+
+    // Permanently remove a move. Moves whose countdown it started are handed to the next move.
+    async deleteMove(id) {
+      await fs.deleteDoc(fs.doc(db, "photos", id)).catch(() => {});
+      photoCache.delete(id);
+      const live = latestMoves.filter((m) => !m.cancelled && m.id !== id).sort((a, b) => a.at - b.at);
+      const batch = fs.writeBatch(db);
+      latestMoves.filter((m) => m.revealBy === id && m.id !== id).forEach((m) => {
+        const next = live.find((x) => x.at >= m.at && x.id !== m.id);
+        batch.update(fs.doc(db, "moves", m.id), { revealBy: next ? next.id : null });
+      });
+      batch.delete(fs.doc(db, "secrets", id));
+      batch.delete(fs.doc(db, "moves", id));
+      await batch.commit();
     },
 
     // [{ id, patch }] — used for renaming/merging thieves and converting old entries
     async bulkUpdateMoves(list) {
       for (let i = 0; i < list.length; i += 400) {
         const batch = fs.writeBatch(db);
-        list.slice(i, i + 400).forEach(({ id, patch }) => batch.update(fs.doc(db, "moves", id), withThieves({ ...patch })));
+        list.slice(i, i + 400).forEach(({ id, patch }) =>
+          batch.set(fs.doc(db, "secrets", id), pickSecret(withThieves({ ...patch })), { merge: true }));
         await batch.commit();
       }
     },
@@ -175,7 +340,7 @@ async function firebaseStore() {
       if ("lat" in patch) copy.lat = patch.lat;
       if ("lng" in patch) copy.lng = patch.lng;
       if (Object.keys(copy).length) {
-        const snap = await fs.getDocs(fs.query(fs.collection(db, "moves"), fs.where("householdId", "==", id)));
+        const snap = await fs.getDocs(fs.query(fs.collection(db, "secrets"), fs.where("householdId", "==", id)));
         snap.forEach((d) => batch.update(d.ref, copy));
       }
       await batch.commit();
@@ -206,6 +371,39 @@ async function firebaseStore() {
       if (on) await fs.setDoc(ref, { name, addedBy: uid, addedAt: fs.serverTimestamp() });
       else await fs.deleteDoc(ref);
     },
+
+    // One-time upgrade (admins): move each old move's details into secrets/{id}.
+    // Returns how many moves were upgraded.
+    async migrateLegacy() {
+      if (!admin) return 0;
+      const snap = await fs.getDocs(fs.collection(db, "moves"));
+      const all = snap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
+        .sort((a, b) => toDate(a.at) - toDate(b.at));
+      const legacy = all.filter((m) => !("cancelled" in m));
+      if (!legacy.length) return 0;
+      let names = new Map();
+      try { names = new Map((await this.listMembers()).map((p) => [p.id, p.name])); } catch {}
+      const live = all.filter((m) => m.cancelled !== true);
+      for (let i = 0; i < legacy.length; i += 200) {
+        const batch = fs.writeBatch(db);
+        legacy.slice(i, i + 200).forEach((m) => {
+          const sec = pickSecret(m);
+          if (!sec.createdByName && m.createdBy) sec.createdByName = names.get(m.createdBy) || "";
+          batch.set(fs.doc(db, "secrets", m.id), sec);
+          const next = live[live.indexOf(m) + 1];
+          const pubPatch = Object.fromEntries(SECRET_KEYS.map((k) => [k, fs.deleteField()]));
+          Object.assign(pubPatch, {
+            cancelled: false,
+            revealBy: next ? next.id : null, // already-visible moves stay visible
+            photo: !!m.photo,
+            ...(!m.createdAt && { createdAt: m.at }),
+          });
+          batch.update(m.ref, pubPatch);
+        });
+        await batch.commit();
+      }
+      return legacy.length;
+    },
   };
 }
 
@@ -217,14 +415,25 @@ function demoStore() {
   const load = () => {
     try {
       const d = JSON.parse(localStorage.getItem(KEY)) || { households: [], moves: [] };
-      d.moves.forEach((m) => { m.at = new Date(m.at); if (m.createdAt) m.createdAt = new Date(m.createdAt); });
+      d.moves.forEach((m) => {
+        m.at = new Date(m.at);
+        if (m.createdAt) m.createdAt = new Date(m.createdAt);
+        if (m.cancelledAt) m.cancelledAt = new Date(m.cancelledAt);
+        if (!("cancelled" in m)) m.cancelled = false;
+        if (!("revealBy" in m)) m.revealBy = null;
+      });
       return d;
     } catch { return { households: [], moves: [] }; }
   };
   let data = load();
+  const snapshot = () => ({
+    households: [...data.households],
+    moves: [...data.moves].sort((a, b) => a.at - b.at)
+      .map((m) => ({ ...m, legacy: false, details: true, mine: m.createdBy === "demo-user" })),
+  });
   const save = () => {
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {}
-    const snap = { households: [...data.households], moves: [...data.moves].sort((a, b) => a.at - b.at) };
+    const snap = snapshot();
     listeners.forEach((cb) => cb(snap));
   };
   const id = () => Math.random().toString(36).slice(2, 10);
@@ -237,7 +446,7 @@ function demoStore() {
     async join() {},
     subscribe(cb) {
       listeners.add(cb);
-      cb({ households: [...data.households], moves: [...data.moves].sort((a, b) => a.at - b.at) });
+      cb(snapshot());
       return () => listeners.delete(cb);
     },
     async addHousehold(h) {
@@ -249,13 +458,28 @@ function demoStore() {
     async addMove(m) {
       const { photoData, ...rest } = withThieves(m);
       const mid = id();
+      const { revealPrevId, selfReveal } = planReveal(data.moves, m.at);
       if (photoData) await this.setPhoto(mid, photoData);
-      data.moves.push({ ...rest, photo: !!photoData, id: mid, createdBy: "demo-user", createdByName: "You", createdAt: new Date() });
+      if (revealPrevId) data.moves = data.moves.map((x) => (x.id === revealPrevId ? { ...x, revealBy: mid } : x));
+      data.moves.push({
+        ...rest, photo: !!photoData, id: mid, createdBy: "demo-user", createdByName: "You", createdAt: new Date(),
+        revealBy: selfReveal ? mid : null, cancelled: false,
+      });
       save();
       return mid;
     },
+    async withdrawMove(mid) {
+      data.moves = data.moves.map((m) => (m.id === mid
+        ? { ...m, cancelled: true, cancelledAt: new Date(), cancelledByName: "You" } : m));
+      save();
+    },
     async deleteMove(mid) {
-      data.moves = data.moves.filter((m) => m.id !== mid);
+      const live = data.moves.filter((m) => !m.cancelled && m.id !== mid).sort((a, b) => a.at - b.at);
+      data.moves = data.moves.filter((m) => m.id !== mid).map((m) => {
+        if (m.revealBy !== mid) return m;
+        const next = live.find((x) => x.at >= m.at && x.id !== m.id);
+        return { ...m, revealBy: next ? next.id : null };
+      });
       try { localStorage.removeItem(PKEY + mid); } catch {}
       save();
     },
@@ -278,6 +502,7 @@ function demoStore() {
     },
     async updateMove(mid, patch) {
       patch = withThieves({ ...patch });
+      if (patch.cancelled === false) { patch.cancelledAt = undefined; patch.cancelledByName = undefined; }
       data.moves = data.moves.map((m) => (m.id === mid ? { ...m, ...patch } : m));
       save();
     },
@@ -305,6 +530,7 @@ function demoStore() {
     },
     async deleteMember() {},
     async setAdmin() {},
+    async migrateLegacy() { return 0; },
     loadSample() {
       const [lat0, lng0] = GAME.mapCenter || [39.8283, -98.5795];
       const yards = [
@@ -317,25 +543,28 @@ function demoStore() {
         id: id(), name, address, lat: lat0 + dl, lng: lng0 + dg, createdBy: "demo-user",
       }));
       const now = Date.now(), H = 3600e3;
-      // [yard, type, thieves (array = tags; string = an old free-text entry), hours ago, note]
+      // [yard, type, thieves (array = tags; string = an old free-text entry), hours ago, note, deleted?]
       const plan = [
         [0, "start", ["Neighborhood committee"], 170 * H, "Game on! 🎄"],
         [1, "steal", ["Maria G.", "Luis G."], 140 * H, "Grabbed at dusk, made it to the road."],
         [2, "steal", "Jun Park & Chidi O.", 101 * H, ""],
         [3, "steal", ["Chidi O."], 75 * H, "Sneaky 6 AM steal."],
         [1, "steal", ["Maria G."], 40 * H, "Back again!"],
+        [2, "steal", ["Jun Park"], 30 * H, "", true],
         [4, "steal", ["Ella Miller", "Sam Miller", "Jun Park"], 9 * H, "Caught once, succeeded the next night."],
       ];
-      data = {
-        households: yards,
-        moves: plan.map(([y, type, who, ago, note]) => ({
-          id: id(), type, note, at: new Date(now - ago),
-          ...(Array.isArray(who) ? { thieves: who, thief: fmtNames(who) } : { thief: who }),
-          householdId: yards[y].id, householdName: yards[y].name,
-          lat: yards[y].lat, lng: yards[y].lng, createdBy: "demo-user",
-          createdByName: "You", createdAt: new Date(now - ago + 25 * 60e3),
-        })),
-      };
+      const moves = plan.map(([y, type, who, ago, note, deleted]) => ({
+        id: id(), type, note, at: new Date(now - ago),
+        ...(Array.isArray(who) ? { thieves: who, thief: fmtNames(who) } : { thief: who }),
+        householdId: yards[y].id, householdName: yards[y].name,
+        lat: yards[y].lat, lng: yards[y].lng, createdBy: deleted ? "someone-else" : "demo-user",
+        createdByName: deleted ? "Jun Park" : "You", createdAt: new Date(now - ago + 25 * 60e3),
+        revealBy: null, cancelled: !!deleted,
+        ...(deleted && { cancelledAt: new Date(now - ago + 40 * 60e3), cancelledByName: "Jun Park" }),
+      }));
+      const live = moves.filter((m) => !m.cancelled);
+      live.forEach((m, i) => { m.revealBy = live[i + 1]?.id || null; });
+      data = { households: yards, moves };
       save();
     },
     reset() {

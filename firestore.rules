@@ -9,7 +9,20 @@ rules_version = '2';
 //    match the `code` field of the document config/secret (you create it in the console;
 //    nobody can read it from the app).
 //  * Only members can see or log anything, so addresses aren't public on the internet.
-//  * Admins (documents in the `admins` collection whose ID is a Player ID) can delete any entry.
+//  * Admins (documents in the `admins` collection whose ID is a Player ID) can change or delete anything.
+//
+// How steals stay secret (enforced here, so developer tools can't get around it):
+//  * Each steal is split in two documents with the same ID:
+//      moves/{id}    public: type, time, has-photo flag, deleted flag
+//      secrets/{id}  private: yard, thieves, note, who reported it
+//  * A steal's secret details (and its photo) can be read only 24 HOURS AFTER THE NEXT STEAL
+//    was logged (moves/{id}.revealBy points to that next steal), as long as that next steal
+//    hasn't been deleted. The person who logged a steal can always see their own.
+//    After the game ends, everything is readable.
+//  * Players can't erase steals. They can "delete" their own steal only within 24 hours of
+//    logging it; it stays in the history as a public "deleted steal" with their name on it.
+//    Deleting a steal also cancels the 24-hour reveal it started, so a fake steal that is
+//    deleted never reveals anything.
 
 service cloud.firestore {
   match /databases/{db}/documents {
@@ -17,6 +30,9 @@ service cloud.firestore {
     // Dec 26, 2026 9:00 AM US Eastern (14:00 UTC), in milliseconds.
     // Change together with GAME.endsAt in js/config.js.
     function gameEnd() { return timestamp.value(1798293600000); }
+    // How long after the next steal a steal's details stay hidden.
+    // Change together with REVEAL_DELAY_HOURS in js/store.js.
+    function revealDelay() { return duration.value(24, 'h'); }
 
     function signedIn() { return request.auth != null; }
     function isMember() {
@@ -25,8 +41,30 @@ service cloud.firestore {
     function isAdmin() {
       return signedIn() && exists(/databases/$(db)/documents/admins/$(request.auth.uid));
     }
-    function gameOpen() { return request.time < gameEnd() || isAdmin(); }
+    function gameOver() { return request.time >= gameEnd(); }
+    function gameOpen() { return !gameOver() || isAdmin(); }
     function shortText(v, max) { return v is string && v.size() <= max; }
+    function myName() { return get(/databases/$(db)/documents/members/$(request.auth.uid)).data.name; }
+
+    function moveRef(id) { return /databases/$(db)/documents/moves/$(id); }
+    function secretRef(id) { return /databases/$(db)/documents/secrets/$(id); }
+    function ownsMove(id) { return get(secretRef(id)).data.createdBy == request.auth.uid; }
+
+    // `by` is a steal that still exists and hasn't been deleted.
+    function liveMove(by) {
+      return by is string && exists(moveRef(by))
+        && get(moveRef(by)).data.get('cancelled', false) == false;
+    }
+    // A steal's details are public once the steal that came after it is 24 hours old.
+    function revealed(id) {
+      let m = get(moveRef(id)).data;
+      let by = m.get('revealBy', null);
+      return m.get('cancelled', false) == false && liveMove(by)
+        && get(moveRef(by)).data.createdAt + revealDelay() <= request.time;
+    }
+    function canSeeDetails(id) {
+      return isAdmin() || gameOver() || ownsMove(id) || revealed(id);
+    }
 
     // The neighborhood code lives here. Managed only in the Firebase console.
     match /config/{docId} {
@@ -63,62 +101,105 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    match /moves/{id} {
-      allow read: if isMember();
-      allow create: if isMember() && gameOpen()
-        && request.resource.data.keys().hasOnly(['type', 'householdId', 'householdName', 'lat', 'lng',
-                                                  'thief', 'thieves', 'note', 'photo', 'at',
-                                                  'createdBy', 'createdByName', 'createdAt'])
-        // reporter name must match the player's joined name; report time is set by the server
-        && (!('createdByName' in request.resource.data)
-            || request.resource.data.createdByName == get(/databases/$(db)/documents/members/$(request.auth.uid)).data.name)
-        && request.resource.data.createdAt == request.time
-        && (!('photo' in request.resource.data) || request.resource.data.photo is bool)
-        && request.resource.data.type in ['start', 'steal']
-        && shortText(request.resource.data.householdId, 100)
-        && shortText(request.resource.data.householdName, 60)
-        // `thief` = names as one line of text (older field, kept in sync);
-        // `thieves` = one entry per person (1–10 names)
-        && shortText(request.resource.data.thief, 700) && request.resource.data.thief.size() > 0
-        && (!('thieves' in request.resource.data)
-            || (request.resource.data.thieves is list
-                && request.resource.data.thieves.size() > 0
-                && request.resource.data.thieves.size() <= 10))
-        && shortText(request.resource.data.note, 500)
-        && request.resource.data.lat is number && request.resource.data.lng is number
-        && request.resource.data.at is timestamp
-        && request.resource.data.createdBy == request.auth.uid;
-      // You can delete your own entries (typos); admins can delete anything.
-      allow delete: if isAdmin() || (isMember() && resource.data.createdBy == request.auth.uid);
-      // Admins can edit anything. Members may only flip the `photo` flag, and only so it
-      // matches whether photos/{id} actually exists.
-      allow update: if isAdmin() || (isMember()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo'])
-        && ((request.resource.data.photo == true && exists(/databases/$(db)/documents/photos/$(id)))
-            || (request.resource.data.photo == false && !exists(/databases/$(db)/documents/photos/$(id)))));
+    // ---------------------------------------------------------------- moves (public part)
+    function validNewMove(id) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['type', 'at', 'photo', 'createdAt', 'revealBy', 'cancelled'])
+        && d.keys().hasAll(['type', 'at', 'photo', 'createdAt', 'revealBy', 'cancelled'])
+        && d.type in ['start', 'steal']
+        && d.at is timestamp
+        && d.at <= request.time + duration.value(15, 'm')   // no future-dated steals
+        && d.createdAt == request.time                       // report time is set by the server
+        && d.photo is bool
+        && d.cancelled == false
+        // null = this is the newest steal; its own id = a back-dated entry, revealed 24 h after logging
+        && (d.revealBy == null || d.revealBy == id)
+        // the private half must be written in the same batch, by this player
+        && getAfter(secretRef(id)).data.createdBy == request.auth.uid;
+    }
+    // Logging a steal starts the 24-hour clock on the steal before it.
+    function startReveal() {
+      let by = request.resource.data.revealBy;
+      return gameOpen()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revealBy'])
+        && resource.data.get('cancelled', false) == false
+        && !liveMove(resource.data.get('revealBy', null))   // not already counting down
+        && by is string && !exists(moveRef(by)) && existsAfter(moveRef(by))
+        && getAfter(moveRef(by)).data.at >= resource.data.at;
+    }
+    // A player can "delete" (withdraw) their own steal within 24 hours of logging it.
+    function withdrawOwn(id) {
+      let d = request.resource.data;
+      return gameOpen()
+        && d.diff(resource.data).affectedKeys().hasOnly(['cancelled', 'cancelledAt', 'cancelledByName'])
+        && resource.data.get('cancelled', false) == false
+        && d.cancelled == true
+        && d.cancelledAt == request.time
+        && d.cancelledByName == myName()
+        && ownsMove(id)
+        && request.time < resource.data.createdAt + revealDelay();
+    }
+    // Any member may flip the "has a photo" flag, only to match whether photos/{id} exists.
+    function photoFlag(id) {
+      let d = request.resource.data;
+      return d.diff(resource.data).affectedKeys().hasOnly(['photo'])
+        && ((d.photo == true && exists(/databases/$(db)/documents/photos/$(id)))
+            || (d.photo == false && !exists(/databases/$(db)/documents/photos/$(id))));
     }
 
+    match /moves/{id} {
+      allow read: if isMember();
+      allow create: if isAdmin() || (isMember() && gameOpen() && validNewMove(id));
+      allow update: if isAdmin() || (isMember() && (photoFlag(id) || startReveal() || withdrawOwn(id)));
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------- secrets (private part)
+    function validSecret(id) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['householdId', 'householdName', 'lat', 'lng', 'thief', 'thieves',
+                               'note', 'createdBy', 'createdByName'])
+        && d.createdBy == request.auth.uid
+        && d.createdByName == myName()
+        && shortText(d.householdId, 100)
+        && shortText(d.householdName, 60)
+        && d.lat is number && d.lng is number
+        // `thief` = names as one line of text (older field, kept in sync);
+        // `thieves` = one entry per person (1–10 names)
+        && shortText(d.thief, 700) && d.thief.size() > 0
+        && (!('thieves' in d) || (d.thieves is list && d.thieves.size() > 0 && d.thieves.size() <= 10))
+        && shortText(d.note, 500)
+        // only together with a brand-new move of the same id
+        && !exists(moveRef(id)) && existsAfter(moveRef(id));
+    }
+
+    match /secrets/{id} {
+      allow read: if isMember() && (isAdmin() || gameOver()
+        || resource.data.createdBy == request.auth.uid || revealed(id));
+      allow create: if isAdmin() || (isMember() && gameOpen() && validSecret(id));
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------- photos
     // One photo per move, stored as a small JPEG data URL (the app shrinks photos first).
-    // Document ID = the move's ID.
-    //  * Any member can ADD a photo to a move that doesn't have one yet (before the deadline).
+    // Document ID = the move's ID. A photo is as secret as the steal it belongs to.
+    //  * Any member can ADD a photo to a revealed move that doesn't have one yet (before the deadline).
     //  * The photo's uploader, the person who logged the move, or an admin can REPLACE or REMOVE it.
     match /photos/{moveId} {
-      function ownsMove() {
-        return get(/databases/$(db)/documents/moves/$(moveId)).data.createdBy == request.auth.uid;
-      }
       function validPhoto() {
         return request.resource.data.keys().hasOnly(['data', 'createdBy', 'createdAt'])
           && request.resource.data.data is string
           && request.resource.data.data.size() < 950000
           && request.resource.data.createdBy == request.auth.uid;
       }
-      allow read: if isMember();
+      allow read: if isMember()
+        && (resource.data.createdBy == request.auth.uid || canSeeDetails(moveId));
       allow create: if isMember() && gameOpen() && validPhoto()
-        && exists(/databases/$(db)/documents/moves/$(moveId));
+        && exists(moveRef(moveId)) && canSeeDetails(moveId);
       allow update: if isMember() && gameOpen() && validPhoto()
-        && (isAdmin() || resource.data.createdBy == request.auth.uid || ownsMove());
+        && (isAdmin() || resource.data.createdBy == request.auth.uid || ownsMove(moveId));
       allow delete: if isMember()
-        && (isAdmin() || resource.data.createdBy == request.auth.uid || ownsMove());
+        && (isAdmin() || resource.data.createdBy == request.auth.uid || ownsMove(moveId));
     }
   }
 }

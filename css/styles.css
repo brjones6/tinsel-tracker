@@ -273,3 +273,17 @@ input.tags-input {
 .tags-sugg small { color: var(--muted); font-weight: 600; white-space: nowrap; }
 .field-label { display: block; font-weight: 700; font-size: .9rem; margin-top: 12px; }
 .field-hint { display: block; font-size: .78rem; color: var(--muted); margin-top: 4px; }
+
+/* deleted (withdrawn) steals and the history toggle */
+.hist-toggle { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: .9rem; font-weight: 600; cursor: pointer; }
+.hist-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--green); }
+.hist.deleted { --c: #b9afa3; opacity: .78; background: #faf7f2; }
+.hist.deleted .num { font-size: 1.05rem; }
+.hist.deleted .line1 { text-decoration: line-through; color: var(--muted); }
+.secret-note.mine { color: var(--green); }
+.small { font-size: .82rem; }
+
+/* standings */
+.board .rank { display: inline-block; min-width: 1.6em; }
+.more-btn { margin-top: 10px; }
+.board-sub { margin: -4px 0 6px; }

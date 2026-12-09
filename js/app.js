@@ -1,5 +1,5 @@
 import { GAME } from "./config.js";
-import { createStore, isDemo } from "./store.js";
+import { createStore, isDemo, revealTime, deleteDeadline, REVEAL_DELAY_HOURS } from "./store.js";
 import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
 import { thievesOf, fmtNames, nameIndex, normKey } from "./names.js";
 import { createTagInput } from "./tags.js";
@@ -39,6 +39,7 @@ const gameOver = () => Date.now() >= END.getTime();
 // ------------------------------------------------------------ state
 let store;
 let state = { households: [], moves: [] };
+let byId = new Map(); // every move (deleted ones too), by id
 let map, layer, fitted = false;
 let replayStep = null; // null = show everything
 let replayTimer = null;
@@ -91,6 +92,11 @@ function showJoin() {
 
 function start() {
   $("#app").hidden = false;
+  if (store.isAdmin) {
+    store.migrateLegacy()
+      .then((n) => n && toast(`Upgraded ${n} older move${n === 1 ? "" : "s"} to the new secret storage`))
+      .catch((e) => console.warn("migration:", e));
+  }
   $("#whoami").innerHTML = (store.mode === "firebase"
     ? `Playing as <b>${esc(store.member?.name)}</b>${store.isAdmin ? " (admin)" : ""} · Player ID: <code>${esc(store.uid)}</code>`
     : "") + (store.isAdmin ? ` · <a href="admin.html" class="admin-link">⚙️ Admin page</a>` : "");
@@ -101,13 +107,15 @@ function start() {
   store.subscribe((data, err) => {
     if (err) { console.error(err); toast("Connection problem: " + err.message); return; }
     state = data;
+    byId = new Map(state.moves.map((m) => [m.id, m]));
     render();
   });
 }
 
 // ------------------------------------------------------------ derived data
+// Deleted (withdrawn) steals are left out of everything except the History list.
 function timeline() {
-  const moves = [...state.moves].sort((a, b) => a.at - b.at);
+  const moves = state.moves.filter((m) => !m.cancelled).sort((a, b) => a.at - b.at);
   const cap = new Date(Math.min(Date.now(), END.getTime()));
   return moves.map((m, i) => {
     const next = moves[i + 1];
@@ -115,8 +123,25 @@ function timeline() {
     return { ...m, n: i + 1, end, held: Math.max(0, Math.min(end, END) - m.at), current: !next };
   });
 }
-// The latest steal stays secret until the game ends: no yard, thief, note or photo, only the time.
-const isSecret = (m) => !!m && m.current && !gameOver();
+// A steal stays secret (no yard, thief, note or photo, only the time) until 24 hours after the
+// NEXT steal was logged, or until the game ends. The database enforces this; the app mirrors it
+// so admins (who can read everything) see the same thing as everyone else.
+function isSecret(m) {
+  if (!m) return false;
+  if (!m.details) return true;
+  if (gameOver()) return false;
+  if (m.legacy) return !!m.current; // moves from before the upgrade: only the latest is hidden
+  const t = revealTime(m, byId);
+  return !t || t.getTime() > Date.now();
+}
+function secretNote(m) {
+  const t = revealTime(m, byId);
+  return t
+    ? `Details will be revealed ${fmtWhen(t)}, ${REVEAL_DELAY_HOURS} hours after the next steal was logged.`
+    : `Details stay hidden until ${REVEAL_DELAY_HOURS} hours after ${COW} is stolen again, or until the game ends.`;
+}
+const canDelete = (m) => !m.cancelled && !gameOver()
+  && (store.isAdmin || (m.mine && deleteDeadline(m) > new Date()));
 const SECRET_COLOR = "#8a7f74";
 const SECRET_YARD = "🤫 A secret yard";
 
@@ -243,8 +268,9 @@ function renderStepInfo(tl, upto) {
   if (isSecret(m)) {
     el.innerHTML = `<div>
       <div class="step-title"><span class="step-n" style="background:${SECRET_COLOR}">#${m.n}</span>
-        ${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${SECRET_YARD}</b> <span class="pill">Now</span></div>
-      <div class="muted">${m.type === "start" ? "Placed" : "Stolen"} ${fmtWhen(m.at)} · held ${fmtDur(m.held)}</div>
+        ${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${SECRET_YARD}</b>${m.current ? ' <span class="pill">Now</span>' : ""}</div>
+      <div class="muted">${m.type === "start" ? "Placed" : "Stolen"} ${fmtWhen(m.at)}${m.current ? "" : ` · held ${fmtDur(m.held)}`}</div>
+      <div class="muted small">${secretNote(m)}</div>
     </div>`;
     return;
   }
@@ -340,21 +366,58 @@ function bearing(a, b) {
 }
 
 // ------------------------------------------------------------ history
+// Deleted steals stay on the record; they're hidden from the list unless "Show deleted steals" is on.
+let showDeleted = false;
+try { showDeleted = localStorage.getItem("tinsel-show-deleted") === "1"; } catch {}
+
+function deletedCard(m) {
+  const who = m.cancelledByName || "Someone";
+  return `<li class="card hist deleted">
+      <div class="num">🗑</div>
+      <div class="body">
+        <div class="line1">Deleted steal</div>
+        <div class="line2"><b>${esc(who)}</b> logged a steal${m.createdAt ? ` ${fmtWhen(m.createdAt)}` : ""}${m.cancelledAt ? ` and deleted it ${fmtWhen(m.cancelledAt)}` : " and deleted it"}.</div>
+        <div class="line3">Claimed steal time: ${fmtWhen(m.at)}</div>
+      </div>
+    </li>`;
+}
+
+function deleteButton(m) {
+  if (!canDelete(m)) return "";
+  const until = deleteDeadline(m);
+  const title = store.isAdmin ? "Delete this entry" : `Delete this entry (you can until ${until ? fmtWhen(until) : "24 hours after logging"})`;
+  return `<button class="del" data-del="${esc(m.id)}" title="${esc(title)}" aria-label="Delete entry #${m.n}">✕</button>`;
+}
+
 function renderHistory(tl) {
   const el = $("#history");
-  if (!tl.length) { el.innerHTML = `<li class="empty card">No moves yet. ${COW} is waiting patiently.</li>`; return; }
-  el.innerHTML = [...tl].reverse().map((m) => {
-    const canDelete = store.isAdmin || m.createdBy === store.uid;
+  const deleted = state.moves.filter((m) => m.cancelled);
+  const toggle = $("#showDeletedWrap");
+  toggle.hidden = !deleted.length;
+  $("#deletedCount").textContent = deleted.length ? `(${deleted.length})` : "";
+  const box = $("#showDeleted");
+  box.checked = showDeleted;
+  box.onchange = () => {
+    showDeleted = box.checked;
+    try { localStorage.setItem("tinsel-show-deleted", showDeleted ? "1" : "0"); } catch {}
+    renderHistory(timeline());
+  };
+
+  const items = [...tl, ...(showDeleted ? deleted : [])].sort((a, b) => b.at - a.at);
+  if (!items.length) { el.innerHTML = `<li class="empty card">No moves yet. ${COW} is waiting patiently.</li>`; return; }
+  el.innerHTML = items.map((m) => {
+    if (m.cancelled) return deletedCard(m);
     if (isSecret(m)) {
       return `<li class="card hist secret" style="--c:${SECRET_COLOR}">
       <div class="num">#${m.n}</div>
       <div class="body">
         <div class="line1">${m.type === "start" ? "🎄 Started at" : "🐄 → "} <b>${SECRET_YARD}</b></div>
         <div class="line2">${m.type === "start" ? "Placed" : "Stolen"} ${fmtWhen(m.at)}</div>
-        <div class="line3"><span class="pill">Holding now · ${fmtDur(m.held)}</span></div>
-        <p class="secret-note">Details stay hidden until ${COW} moves again or the game ends.</p>
+        ${m.current ? `<div class="line3"><span class="pill">Holding now · ${fmtDur(m.held)}</span></div>` : ""}
+        <p class="secret-note">${secretNote(m)}</p>
+        ${m.mine && m.householdName ? `<p class="secret-note mine">Only you can see this: you logged ${COW} at <b>${esc(m.householdName)}</b>.</p>` : ""}
       </div>
-      ${canDelete ? `<button class="del" data-del="${esc(m.id)}" title="Delete this entry" aria-label="Delete entry #${m.n}">✕</button>` : ""}
+      ${deleteButton(m)}
     </li>`;
     }
     return `<li class="card hist" style="--c:${color(m.householdId)}">
@@ -367,7 +430,7 @@ function renderHistory(tl) {
         ${photoActions(m)}
       </div>
       ${m.photo ? `<button type="button" class="ph ph-loading hist-ph" data-open-photo="${esc(m.id)}" aria-label="View photo"><img data-photo="${esc(m.id)}" alt="Photo for move #${m.n}" loading="lazy" /></button>` : ""}
-      ${canDelete ? `<button class="del" data-del="${esc(m.id)}" title="Delete this entry" aria-label="Delete entry #${m.n}">✕</button>` : ""}
+      ${deleteButton(m)}
     </li>`;
   }).join("");
   fillPhotos(el, store);
@@ -375,8 +438,12 @@ function renderHistory(tl) {
   el.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = async () => {
       if (b.dataset.armed) {
-        try { await store.deleteMove(b.dataset.del); toast("Entry deleted"); }
-        catch (e) { toast("Couldn't delete: " + e.message); }
+        try { await store.withdrawMove(b.dataset.del); toast("Entry deleted. It still shows under “Show deleted steals”."); }
+        catch (e) {
+          toast(String(e.code || "").includes("permission")
+            ? "Too late to delete. Steals can only be deleted within 24 hours of logging them."
+            : "Couldn't delete: " + e.message);
+        }
       } else {
         b.dataset.armed = "1"; b.textContent = "Delete?"; b.classList.add("armed");
         setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "✕"; b.classList.remove("armed"); } }, 3000);
@@ -485,22 +552,13 @@ async function removeRowPhoto(id) {
 }
 
 // ------------------------------------------------------------ standings
-function renderBoard(tlAll) {
-  const tl = tlAll.filter((m) => !isSecret(m)); // the current, secret stop isn't counted until it's revealed
-  const yards = new Map();
-  tl.forEach((m) => {
-    const y = yards.get(m.householdId) || { name: m.householdName, id: m.householdId, held: 0, visits: 0 };
-    y.held += m.held; y.visits++; yards.set(m.householdId, y);
-  });
-  const ys = [...yards.values()].sort((a, b) => b.held - a.held);
-  const maxH = Math.max(1, ...ys.map((y) => y.held));
-  $("#boardYards").innerHTML = ys.length ? ys.map((y) => `<li>
-      <div class="bar-row"><span><span class="dot" style="background:${color(y.id)}"></span>${esc(y.name)}</span><b>${fmtDur(y.held)}</b></div>
-      <div class="bar"><span style="width:${(y.held / maxH) * 100}%;background:${color(y.id)}"></span></div>
-      <small class="muted">${y.visits} time${y.visits === 1 ? "" : "s"} with ${COW}</small></li>`).join("")
-    : `<li class="muted">No data yet.</li>`;
+const TOP_THIEVES = 10;
+let showAllThieves = false;
 
-  // Every person in a crew gets credit for the steal.
+function renderBoard(tlAll) {
+  const tl = tlAll.filter((m) => !isSecret(m)); // secret stops aren't counted until they're revealed
+
+  // Top cow thieves — every person in a crew gets credit for the steal.
   const thieves = new Map();
   tl.filter((m) => m.type === "steal").forEach((m) => {
     const crew = thievesOf(m);
@@ -512,11 +570,30 @@ function renderBoard(tlAll) {
     });
   });
   const ts = [...thieves.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
-  $("#boardThieves").innerHTML = ts.length ? ts.map((t, i) => `<li class="bar-row">
-      <span>${["🥇", "🥈", "🥉"][i] || "🐾"} ${esc(t.name)}
+  const shownTs = showAllThieves ? ts : ts.slice(0, TOP_THIEVES);
+  $("#boardThieves").innerHTML = ts.length ? shownTs.map((t, i) => `<li class="bar-row">
+      <span><span class="rank">${["🥇", "🥈", "🥉"][i] || `${i + 1}.`}</span> ${esc(t.name)}
         <small class="muted">${t.solo === t.n ? "solo" : t.solo ? `${t.solo} solo · ${t.n - t.solo} with a crew` : "with a crew"}</small></span>
       <b>${t.n} steal${t.n === 1 ? "" : "s"}</b></li>`).join("")
     : `<li class="muted">No steals yet.</li>`;
+  const more = $("#btnMoreThieves");
+  more.hidden = ts.length <= TOP_THIEVES;
+  more.textContent = showAllThieves ? "Show top 10" : `Show all ${ts.length} thieves`;
+  more.setAttribute("aria-expanded", showAllThieves);
+  more.onclick = () => { showAllThieves = !showAllThieves; renderBoard(timeline()); };
+
+  // Times with Tinsel, per yard (a count of stops, not time held).
+  const yards = new Map();
+  tl.forEach((m) => {
+    const y = yards.get(m.householdId) || { name: m.householdName, id: m.householdId, visits: 0 };
+    y.visits++; yards.set(m.householdId, y);
+  });
+  const ys = [...yards.values()].sort((a, b) => b.visits - a.visits || a.name.localeCompare(b.name));
+  const maxV = Math.max(1, ...ys.map((y) => y.visits));
+  $("#boardYards").innerHTML = ys.length ? ys.map((y) => `<li>
+      <div class="bar-row"><span><span class="dot" style="background:${color(y.id)}"></span>${esc(y.name)}</span><b>${y.visits} time${y.visits === 1 ? "" : "s"}</b></div>
+      <div class="bar"><span style="width:${(y.visits / maxV) * 100}%;background:${color(y.id)}"></span></div></li>`).join("")
+    : `<li class="muted">No data yet.</li>`;
 }
 
 // ------------------------------------------------------------ tabs
@@ -561,10 +638,7 @@ function initLogDialog() {
   thiefTags = createTagInput($("#fThieves"), {
     label: "Who stole Tinsel",
     placeholder: "Type a name, pick a suggestion…",
-    suggest: () => {
-      const secretId = timeline().find(isSecret)?.id;
-      return nameIndex(state.moves.filter((m) => m.id !== secretId));
-    },
+    suggest: () => nameIndex(timeline().filter((m) => !isSecret(m))),
   });
   $("#fPhoto").onchange = async (e) => {
     const file = e.target.files[0];
@@ -682,6 +756,7 @@ function updateWarnings() {
   if (type === "steal" && prev && hid === prev.householdId)
     w.push(`⚠️ That looks like an instant steal-back — the rules say no!`);
   if (at > END) w.push(`That time is after the 9 AM Dec 26 deadline.`);
+  if (at - Date.now() > 10 * 60e3) w.push(`That time is in the future. Use the time ${COW} was actually stolen.`);
   if (cur && at < cur.at) w.push(`That time is earlier than the latest move — it'll be inserted into the history.`);
   $("#warn").innerHTML = w.map(esc).join("<br>");
 }
@@ -699,6 +774,7 @@ async function onSave(e) {
   if (!hid) { err.textContent = "Choose where Tinsel is now."; return; }
   if (!thieves.length) { err.textContent = "Who did it? Add at least one name."; thiefTags.focus(); return; }
   if (isNaN(at)) { err.textContent = "Pick a valid time."; return; }
+  if (at - Date.now() > 10 * 60e3) { err.textContent = "That time is in the future."; return; }
 
   $("#btnSave").disabled = true;
   try {

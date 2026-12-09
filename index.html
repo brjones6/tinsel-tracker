@@ -64,6 +64,9 @@
     </nav>
 
     <section class="panel" data-panel="history">
+      <label class="hist-toggle" id="showDeletedWrap" hidden>
+        <input type="checkbox" id="showDeleted" /> Show deleted steals <span id="deletedCount" class="muted"></span>
+      </label>
       <ol class="history" id="history"></ol>
     </section>
 
@@ -86,12 +89,14 @@
 
     <section class="panel" data-panel="board" hidden>
       <div class="card">
-        <h3>Longest time with Tinsel</h3>
-        <ol class="board" id="boardYards"></ol>
+        <h3>Top Cow Thieves</h3>
+        <ol class="board" id="boardThieves"></ol>
+        <button type="button" id="btnMoreThieves" class="chip more-btn" aria-controls="boardThieves" hidden>Show all</button>
       </div>
       <div class="card">
-        <h3>Top cow thieves</h3>
-        <ol class="board" id="boardThieves"></ol>
+        <h3>Times with Tinsel</h3>
+        <p class="muted small board-sub">How many times each yard has had Tinsel.</p>
+        <ol class="board" id="boardYards"></ol>
       </div>
     </section>
 

@@ -1,5 +1,5 @@
 import { GAME } from "./config.js";
-import { createStore, isDemo } from "./store.js";
+import { createStore, isDemo, revealTime } from "./store.js";
 import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
 import { thievesOf, hasTags, fmtNames, nameIndex, normKey, splitNames, dedupe, cleanName } from "./names.js";
 import { createTagInput } from "./tags.js";
@@ -60,6 +60,9 @@ function gate(html) {
 
 function start() {
   $("#admin").hidden = false;
+  store.migrateLegacy()
+    .then((n) => n && toast(`Upgraded ${n} older move${n === 1 ? "" : "s"} to the new secret storage`))
+    .catch((e) => toast("Couldn't upgrade older moves: " + errMsg(e)));
   $("#whoami").innerHTML = store.mode === "firebase"
     ? `Signed in as <b>${esc(store.member?.name)}</b> (admin) · Player ID <code>${esc(store.uid)}</code>` : "";
   initTabs();
@@ -105,6 +108,19 @@ function renderAll() {
 }
 
 const sortedMoves = () => [...state.moves].sort((a, b) => a.at - b.at);
+const liveMoves = () => sortedMoves().filter((m) => !m.cancelled);
+const END = new Date(GAME.endsAt);
+
+// What players currently see for a move.
+function statusOf(m) {
+  if (m.cancelled) return { cls: "st-del", text: `🗑 Deleted by ${m.cancelledByName || "?"}${m.cancelledAt ? " · " + fmtStamp(m.cancelledAt) : ""}` };
+  if (Date.now() >= END.getTime()) return { cls: "st-pub", text: "Public (game over)" };
+  if (m.legacy) return { cls: "", text: "Older entry (upgrading…)" };
+  const t = revealTime(m, new Map(state.moves.map((x) => [x.id, x])));
+  if (!t) return { cls: "st-hid", text: "🤫 Hidden until the next steal + 24h" };
+  if (t > new Date()) return { cls: "st-hid", text: `🤫 Hidden until ${fmtStamp(t)}` };
+  return { cls: "st-pub", text: "Public" };
+}
 const sortedYards = () => [...state.households].sort((a, b) => a.name.localeCompare(b.name));
 const yardOptions = (sel) => sortedYards()
   .map((h) => `<option value="${esc(h.id)}"${h.id === sel ? " selected" : ""}>${esc(h.name)}</option>`).join("");
@@ -179,15 +195,16 @@ function renderYardOptions() {
 // ------------------------------------------------------------ moves list
 function renderMoves() {
   const q = $("#moveFilter").value.trim().toLowerCase();
-  const all = sortedMoves().map((m, i) => ({ ...m, n: i + 1 }));
+  let k = 0;
+  const all = sortedMoves().map((m) => ({ ...m, n: m.cancelled ? "–" : ++k }));
   const list = all.reverse().filter((m) => !q ||
     [m.householdName, whoStole(m), m.note].some((v) => String(v || "").toLowerCase().includes(q)));
   $("#moveCount").textContent = `(${state.moves.length})`;
   const box = $("#moveRows");
   if (!list.length) { box.innerHTML = `<p class="muted empty-row">${q ? "No matches." : "No moves yet — add one above."}</p>`; return; }
   box.innerHTML = list.map((m) => `
-    <form class="row-item" data-id="${esc(m.id)}">
-      <span class="n">#${m.n}</span>
+    <form class="row-item${m.cancelled ? " is-deleted" : ""}" data-id="${esc(m.id)}">
+      <span class="n">#${m.n}<small class="status ${statusOf(m).cls}">${esc(statusOf(m).text)}</small></span>
       <label><span class="m-lbl">Type</span><select name="type">
         <option value="steal"${m.type === "steal" ? " selected" : ""}>Stolen</option>
         <option value="start"${m.type === "start" ? " selected" : ""}>Start</option></select></label>
@@ -202,7 +219,8 @@ function renderMoves() {
         <b>${esc(reporterName(m))}</b><small>${m.createdAt ? fmtStamp(m.createdAt) : "—"}</small></span>
       <span class="btns">
         <button type="submit" class="save" disabled>Save</button>
-        <button type="button" class="del" title="Delete">🗑</button>
+        ${m.cancelled ? `<button type="button" class="restore" title="Undo the player's delete">↩︎</button>` : ""}
+        <button type="button" class="del" title="Delete permanently">🗑</button>
       </span>
     </form>`).join("");
 
@@ -229,6 +247,12 @@ function renderMoves() {
       await store.deleteMove(m.id);
       toast("Move deleted");
     });
+    const restore = $(".restore", row);
+    if (restore) restore.onclick = async () => {
+      restore.disabled = true;
+      try { await store.updateMove(m.id, { cancelled: false }); toast("Steal restored"); }
+      catch (err) { toast("Couldn't restore: " + errMsg(err)); restore.disabled = false; }
+    };
   });
 }
 
@@ -427,7 +451,7 @@ function renderYards() {
 // ------------------------------------------------------------ thieves
 function thiefStats() {
   const map = new Map();
-  const moves = sortedMoves();
+  const moves = liveMoves();
   moves.forEach((m) => {
     const crew = thievesOf(m);
     crew.forEach((name) => {
@@ -583,11 +607,12 @@ const stamp = () => new Date().toISOString().slice(0, 10);
 
 function downloadCsv() {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = [["#", "Type", "Yard", "Address", "Stolen by", "When", "Note", "Latitude", "Longitude", "Reported by", "Reported at", "Reporter Player ID", "Crew size"]];
-  sortedMoves().forEach((m, i) => {
+  const rows = [["#", "Type", "Yard", "Address", "Stolen by", "When", "Note", "Latitude", "Longitude", "Reported by", "Reported at", "Reporter Player ID", "Crew size", "Status"]];
+  let k = 0;
+  sortedMoves().forEach((m) => {
     const h = state.households.find((x) => x.id === m.householdId);
-    rows.push([i + 1, m.type, m.householdName, h?.address || "", whoStole(m), m.at.toLocaleString(), m.note, m.lat, m.lng,
-      reporterName(m), m.createdAt ? m.createdAt.toLocaleString() : "", m.createdBy || "", thievesOf(m).length]);
+    rows.push([m.cancelled ? "" : ++k, m.type, m.householdName, h?.address || "", whoStole(m), m.at.toLocaleString(), m.note, m.lat, m.lng,
+      reporterName(m), m.createdAt ? m.createdAt.toLocaleString() : "", m.createdBy || "", thievesOf(m).length, statusOf(m).text]);
   });
   download(`tinsel-moves-${stamp()}.csv`, "﻿" + rows.map((r) => r.map(cell).join(",")).join("\r\n"), "text/csv");
 }
@@ -596,7 +621,7 @@ function downloadJson() {
   const out = {
     exportedAt: new Date().toISOString(),
     households: state.households.map(({ createdAt, ...h }) => h),
-    moves: sortedMoves().map((m) => ({ ...m, at: m.at.toISOString(), createdAt: m.createdAt ? m.createdAt.toISOString() : null, createdByName: reporterName(m), thieves: thievesOf(m) })),
+    moves: sortedMoves().map((m) => ({ ...m, at: m.at.toISOString(), createdAt: m.createdAt ? m.createdAt.toISOString() : null, cancelledAt: m.cancelledAt ? m.cancelledAt.toISOString() : undefined, createdByName: reporterName(m), thieves: thievesOf(m) })),
   };
   download(`tinsel-backup-${stamp()}.json`, JSON.stringify(out, null, 2), "application/json");
 }

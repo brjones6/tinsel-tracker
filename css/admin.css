@@ -24,7 +24,7 @@ body.admin main, body.admin .top { max-width: 1180px; }
 /* editable rows */
 .rows { margin-top: 6px; }
 .row-head, .row-item { display: grid; gap: 8px; align-items: center; }
-.moves-rows .row-head, .moves-rows .row-item { grid-template-columns: 34px 86px 0.85fr 1.25fr 205px 0.8fr 92px 118px 98px; }
+.moves-rows .row-head, .moves-rows .row-item { grid-template-columns: 96px 86px 0.85fr 1.25fr 205px 0.8fr 92px 118px 118px; }
 .yards-rows .row-head, .yards-rows .row-item { grid-template-columns: 1fr 1.4fr 130px 130px 56px 118px; }
 .row-head { font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 0 8px 6px; border-bottom: 1px solid var(--line); }
 .row-item { padding: 7px 8px; border-bottom: 1px dashed var(--line); border-radius: 10px; transition: background .15s; }
@@ -135,3 +135,12 @@ body.admin .tabs { grid-template-columns: repeat(5, 1fr); }
   .thief-row .t-name, .thief-row .partners, .thief-row .last, .thief-row .btns { grid-column: 1 / -1; }
   .thief-row .stat { text-align: left; }
 }
+
+/* move status (what players see) */
+.row-item .n { display: flex; flex-direction: column; gap: 2px; }
+.row-item .status { font-family: "Nunito Sans", sans-serif; font-weight: 600; font-size: .68rem; line-height: 1.2; color: var(--muted); }
+.row-item .status.st-hid { color: #8a6d1f; }
+.row-item .status.st-del { color: var(--red); }
+.row-item.is-deleted { opacity: .7; }
+.row-item.is-deleted input, .row-item.is-deleted select { text-decoration: line-through; }
+.row-item .restore { padding: 4px 8px; }
