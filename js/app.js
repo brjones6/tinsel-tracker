@@ -123,7 +123,7 @@ function timeline() {
     return { ...m, n: i + 1, end, held: Math.max(0, Math.min(end, END) - m.at), current: !next };
   });
 }
-// A steal stays secret (no yard, thief, note or photo, only the time) until 6 hours after the
+// A steal stays secret (no yard, thief, note or photo, only the time) until 12 hours after the
 // NEXT steal was logged, or until the game ends. The database enforces this; the app mirrors it
 // so admins (who can read everything) see the same thing as everyone else.
 function isSecret(m) {

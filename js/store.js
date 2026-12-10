@@ -4,7 +4,7 @@
 // Each move is stored in two Firestore documents with the same id:
 //   moves/{id}    public:  type, at, createdAt, photo, revealBy, prevId, cancelled (+ cancelledAt, cancelledByName)
 //   secrets/{id}  private: householdId, householdName, lat, lng, thief, thieves, note, createdBy, createdByName
-// firestore.rules only lets a player read a secret 6 hours after the NEXT steal was logged
+// firestore.rules only lets a player read a secret 12 hours after the NEXT steal was logged
 // (moves/{id}.revealBy = that steal's id), or if they logged it, or after the game ends.
 // subscribe() hands the app merged moves: the public fields, plus the private ones when
 // they're readable (`details: true`). Moves logged before this split (`legacy: true`) still
@@ -13,7 +13,7 @@ import { firebaseConfig, GAME } from "./config.js";
 import { dedupe, fmtNames } from "./names.js";
 
 // Keep in sync with revealDelay() in firestore.rules.
-export const REVEAL_DELAY_HOURS = 6;
+export const REVEAL_DELAY_HOURS = 12;
 const DELAY = REVEAL_DELAY_HOURS * 3600e3;
 
 // The steal-back rule's "day" rolls over at midnight US Eastern Standard Time.
@@ -48,7 +48,7 @@ export function revealTime(m, byId) {
 export const deleteDeadline = (m) => (m.createdAt ? new Date(m.createdAt.getTime() + DELAY) : null);
 
 // For a new move at time `at`: which earlier move's 24-hour countdown it starts,
-// whether it's back-dated (then it reveals itself 6 hours after being logged), and the move it follows.
+// whether it's back-dated (then it reveals itself 12 hours after being logged), and the move it follows.
 export function planReveal(moves, at) {
   const byId = new Map(moves.map((m) => [m.id, m]));
   const live = moves.filter((m) => !m.cancelled).sort((a, b) => a.at - b.at);
@@ -287,7 +287,7 @@ async function firebaseStore() {
       return ref.id;
     },
 
-    // Players: soft-delete your own move (within 6 hours). It stays in History as a deleted steal,
+    // Players: soft-delete your own move (within 12 hours). It stays in History as a deleted steal,
     // and the 24-hour reveal it started is cancelled.
     async withdrawMove(id) {
       await fs.updateDoc(fs.doc(db, "moves", id), {
