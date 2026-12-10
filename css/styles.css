@@ -276,7 +276,8 @@ input.tags-input {
 
 /* deleted (withdrawn) steals and the history toggle */
 .hist-toggle { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: .9rem; font-weight: 600; cursor: pointer; }
-.hist-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--green); }
+.hist-toggle input[type=checkbox] { width: 18px; height: 18px; margin: 0; padding: 0; flex: none; accent-color: var(--green); }
+.hist-toggle { white-space: nowrap; margin-top: 0; }
 .hist.deleted { --c: #b9afa3; opacity: .78; background: #faf7f2; }
 .hist.deleted .num { font-size: 1.05rem; }
 .hist.deleted .line1 { text-decoration: line-through; color: var(--muted); }
@@ -287,3 +288,8 @@ input.tags-input {
 .board .rank { display: inline-block; min-width: 1.6em; }
 .more-btn { margin-top: 10px; }
 .board-sub { margin: -4px 0 6px; }
+
+/* no instant steal-backs banner */
+.sitout { border-left: 6px solid var(--red); padding: 12px 14px; margin: 0 0 12px; background: #fff6f4; }
+.sitout p { margin: 4px 0 0; }
+.sitout.clear { border-left-color: var(--green); background: #f2faf5; }

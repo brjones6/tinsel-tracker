@@ -1,5 +1,5 @@
 import { GAME } from "./config.js";
-import { createStore, isDemo, revealTime, deleteDeadline, REVEAL_DELAY_HOURS } from "./store.js";
+import { createStore, isDemo, revealTime, deleteDeadline, stealBack, isStealBack, REVEAL_DELAY_HOURS } from "./store.js";
 import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
 import { thievesOf, fmtNames, nameIndex, normKey } from "./names.js";
 import { createTagInput } from "./tags.js";
@@ -94,7 +94,7 @@ function start() {
   $("#app").hidden = false;
   if (store.isAdmin) {
     store.migrateLegacy()
-      .then((n) => n && toast(`Upgraded ${n} older move${n === 1 ? "" : "s"} to the new secret storage`))
+      .then((n) => n && toast(`Updated ${n} older move${n === 1 ? "" : "s"} for the new rules`))
       .catch((e) => console.warn("migration:", e));
   }
   $("#whoami").innerHTML = (store.mode === "firebase"
@@ -123,7 +123,7 @@ function timeline() {
     return { ...m, n: i + 1, end, held: Math.max(0, Math.min(end, END) - m.at), current: !next };
   });
 }
-// A steal stays secret (no yard, thief, note or photo, only the time) until 24 hours after the
+// A steal stays secret (no yard, thief, note or photo, only the time) until 6 hours after the
 // NEXT steal was logged, or until the game ends. The database enforces this; the app mirrors it
 // so admins (who can read everything) see the same thing as everyone else.
 function isSecret(m) {
@@ -159,7 +159,30 @@ function render() {
   renderMap(tl);
   renderHistory(tl);
   renderBoard(tl);
+  renderSitOut();
   $("#btnLog").disabled = gameOver() && !store.isAdmin;
+}
+
+// ------------------------------------------------------------ no instant steal-backs
+// Shown to the person who logged the steal Tinsel was just taken from. Uses only what they can
+// already see (their own steal + public steal times), so it never reveals where Tinsel went.
+const myStealBack = () => (gameOver() ? null : stealBack(state.moves, store.uid));
+function renderSitOut() {
+  const el = $("#sitOut");
+  const sb = myStealBack();
+  if (!sb) { el.hidden = true; return; }
+  const yard = sb.from.householdName ? `<b>${esc(sb.from.householdName)}</b>` : "your yard";
+  el.hidden = false;
+  if (sb.blocked()) {
+    el.className = "card sitout";
+    el.innerHTML = `<b>🚫 Sit this one out</b>
+      <p>${COW} was taken from ${yard} ${fmtWhen(sb.taken.at)}. No instant steal-backs: you can't take the very next steal.</p>
+      <p class="muted small">You're clear at midnight, or as soon as someone else steals ${COW}.</p>`;
+  } else {
+    el.className = "card sitout clear";
+    el.innerHTML = `<b>✅ You're clear to steal</b>
+      <p class="muted small">${COW} was taken from ${yard} ${fmtWhen(sb.taken.at)}, but it's a new day now.</p>`;
+  }
 }
 
 function renderHero(tl) {
@@ -385,7 +408,7 @@ function deletedCard(m) {
 function deleteButton(m) {
   if (!canDelete(m)) return "";
   const until = deleteDeadline(m);
-  const title = store.isAdmin ? "Delete this entry" : `Delete this entry (you can until ${until ? fmtWhen(until) : "24 hours after logging"})`;
+  const title = store.isAdmin ? "Delete this entry" : `Delete this entry (you can until ${until ? fmtWhen(until) : `${REVEAL_DELAY_HOURS} hours after logging`})`;
   return `<button class="del" data-del="${esc(m.id)}" title="${esc(title)}" aria-label="Delete entry #${m.n}">✕</button>`;
 }
 
@@ -441,7 +464,7 @@ function renderHistory(tl) {
         try { await store.withdrawMove(b.dataset.del); toast("Entry deleted. It still shows under “Show deleted steals”."); }
         catch (e) {
           toast(String(e.code || "").includes("permission")
-            ? "Too late to delete. Steals can only be deleted within 24 hours of logging them."
+            ? `Too late to delete. Steals can only be deleted within ${REVEAL_DELAY_HOURS} hours of logging them.`
             : "Couldn't delete: " + e.message);
         }
       } else {
@@ -753,8 +776,9 @@ function updateWarnings() {
   const w = [];
   const cur = tl[tl.length - 1], prev = tl[tl.length - 2];
   if (type === "steal" && !tl.length) w.push(`No starting yard yet — consider choosing “Starting yard”.`);
-  if (type === "steal" && prev && hid === prev.householdId)
+  if (type === "steal" && prev && prev.householdId && hid === prev.householdId)
     w.push(`⚠️ That looks like an instant steal-back — the rules say no!`);
+  if (type === "steal" && !gameOver() && isStealBack(state.moves, store.uid, at)) w.push(`🚫 ${COW} was just taken from your yard, so you can't log the very next steal until midnight.`);
   if (at > END) w.push(`That time is after the 9 AM Dec 26 deadline.`);
   if (at - Date.now() > 10 * 60e3) w.push(`That time is in the future. Use the time ${COW} was actually stolen.`);
   if (cur && at < cur.at) w.push(`That time is earlier than the latest move — it'll be inserted into the history.`);
@@ -775,6 +799,11 @@ async function onSave(e) {
   if (!thieves.length) { err.textContent = "Who did it? Add at least one name."; thiefTags.focus(); return; }
   if (isNaN(at)) { err.textContent = "Pick a valid time."; return; }
   if (at - Date.now() > 10 * 60e3) { err.textContent = "That time is in the future."; return; }
+  if (type === "steal" && !timeline().length) { err.textContent = `Log the starting yard first (choose “Starting yard”).`; return; }
+  if (type === "steal" && !gameOver() && !store.isAdmin && isStealBack(state.moves, store.uid, at)) { // admins can still fix records
+    err.textContent = `No instant steal-backs: ${COW} was just taken from your yard. You can log a steal after midnight, or once someone else steals ${COW}.`;
+    return;
+  }
 
   $("#btnSave").disabled = true;
   try {
@@ -796,7 +825,7 @@ async function onSave(e) {
   } catch (e2) {
     console.error(e2);
     err.textContent = String(e2.code || "").includes("permission")
-      ? "Not allowed — the game may be over, or you need to re-join."
+      ? "Not allowed. It may be an instant steal-back (wait until midnight), the game may be over, or you need to re-join."
       : "Couldn't save: " + e2.message;
   } finally {
     $("#btnSave").disabled = false;

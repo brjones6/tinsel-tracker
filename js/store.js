@@ -2,9 +2,9 @@
 // otherwise a local "demo" store kept in this browser's localStorage.
 //
 // Each move is stored in two Firestore documents with the same id:
-//   moves/{id}    public:  type, at, createdAt, photo, revealBy, cancelled (+ cancelledAt, cancelledByName)
+//   moves/{id}    public:  type, at, createdAt, photo, revealBy, prevId, cancelled (+ cancelledAt, cancelledByName)
 //   secrets/{id}  private: householdId, householdName, lat, lng, thief, thieves, note, createdBy, createdByName
-// firestore.rules only lets a player read a secret 24 hours after the NEXT steal was logged
+// firestore.rules only lets a player read a secret 6 hours after the NEXT steal was logged
 // (moves/{id}.revealBy = that steal's id), or if they logged it, or after the game ends.
 // subscribe() hands the app merged moves: the public fields, plus the private ones when
 // they're readable (`details: true`). Moves logged before this split (`legacy: true`) still
@@ -13,8 +13,13 @@ import { firebaseConfig, GAME } from "./config.js";
 import { dedupe, fmtNames } from "./names.js";
 
 // Keep in sync with revealDelay() in firestore.rules.
-export const REVEAL_DELAY_HOURS = 24;
+export const REVEAL_DELAY_HOURS = 6;
 const DELAY = REVEAL_DELAY_HOURS * 3600e3;
+
+// The steal-back rule's "day" rolls over at midnight US Eastern Standard Time.
+// Keep in sync with easternDay() in firestore.rules.
+export const DAY_OFFSET_HOURS = -5;
+export const dayKey = (d) => Math.floor((d.getTime() + DAY_OFFSET_HOURS * 3600e3) / 86400e3);
 
 const PUBLIC_KEYS = ["type", "at"];
 const SECRET_KEYS = ["householdId", "householdName", "lat", "lng", "thief", "thieves", "note", "createdBy", "createdByName"];
@@ -43,7 +48,7 @@ export function revealTime(m, byId) {
 export const deleteDeadline = (m) => (m.createdAt ? new Date(m.createdAt.getTime() + DELAY) : null);
 
 // For a new move at time `at`: which earlier move's 24-hour countdown it starts,
-// and whether it's back-dated (then it reveals itself 24 hours after being logged).
+// whether it's back-dated (then it reveals itself 6 hours after being logged), and the move it follows.
 export function planReveal(moves, at) {
   const byId = new Map(moves.map((m) => [m.id, m]));
   const live = moves.filter((m) => !m.cancelled).sort((a, b) => a.at - b.at);
@@ -52,7 +57,36 @@ export function planReveal(moves, at) {
   return {
     revealPrevId: prev && !prev.legacy && !counting(prev, byId) ? prev.id : null,
     selfReveal: live.some((m) => m.at > at),
+    prevId: prev ? prev.id : null,
   };
+}
+
+// No instant steal-backs: if this player logged the steal that put Tinsel in their yard, and
+// Tinsel's latest move took it from there, they can't log the very next steal until midnight.
+// Returns { from, taken, blocked } for that situation, or null if it doesn't apply.
+//   from  = the move into their yard (theirs), taken = the steal that took Tinsel away
+//   blocked(at) = whether a steal at `at` would be refused
+export function stealBack(moves, uid) {
+  if (!uid) return null;
+  const byId = new Map(moves.map((m) => [m.id, m]));
+  const live = moves.filter((m) => !m.cancelled).sort((a, b) => a.at - b.at);
+  const taken = live[live.length - 1];
+  if (!taken || taken.type !== "steal") return null;
+  const from = taken.prevId !== undefined ? byId.get(taken.prevId) : live[live.length - 2];
+  if (!from || from.createdBy !== uid) return null;
+  return { from, taken, blocked: (at = new Date()) => dayKey(at) === dayKey(taken.at) };
+}
+
+// Exactly the check firestore.rules makes when this player logs a steal at `at`:
+// would it be the very next steal after Tinsel was taken from a yard whose steal they logged?
+export function isStealBack(moves, uid, at) {
+  if (!uid) return false;
+  const byId = new Map(moves.map((m) => [m.id, m]));
+  const { prevId } = planReveal(moves, at);
+  const n = prevId && byId.get(prevId);
+  if (!n || n.type !== "steal" || !n.prevId) return false;
+  const p = byId.get(n.prevId);
+  return !!p && p.createdBy === uid && dayKey(at) === dayKey(n.at);
 }
 
 const SDK = "https://www.gstatic.com/firebasejs/13.4.0";
@@ -233,7 +267,7 @@ async function firebaseStore() {
     async addMove(m) {
       m = withThieves(m);
       const ref = fs.doc(fs.collection(db, "moves"));
-      const { revealPrevId, selfReveal } = planReveal(latestMoves, m.at);
+      const { revealPrevId, selfReveal, prevId } = planReveal(latestMoves, m.at);
       const batch = fs.writeBatch(db);
       batch.set(fs.doc(db, "secrets", ref.id), {
         householdId: m.householdId, householdName: m.householdName,
@@ -242,7 +276,7 @@ async function firebaseStore() {
       });
       batch.set(ref, {
         type: m.type, at: fs.Timestamp.fromDate(m.at), photo: !!m.photoData,
-        createdAt: fs.serverTimestamp(), revealBy: selfReveal ? ref.id : null, cancelled: false,
+        createdAt: fs.serverTimestamp(), revealBy: selfReveal ? ref.id : null, cancelled: false, prevId,
       });
       if (revealPrevId) batch.update(fs.doc(db, "moves", revealPrevId), { revealBy: ref.id });
       await batch.commit();
@@ -253,7 +287,7 @@ async function firebaseStore() {
       return ref.id;
     },
 
-    // Players: soft-delete your own move (within 24 hours). It stays in History as a deleted steal,
+    // Players: soft-delete your own move (within 6 hours). It stays in History as a deleted steal,
     // and the 24-hour reveal it started is cancelled.
     async withdrawMove(id) {
       await fs.updateDoc(fs.doc(db, "moves", id), {
@@ -311,11 +345,16 @@ async function firebaseStore() {
       await fs.deleteDoc(fs.doc(db, "photos", id)).catch(() => {});
       photoCache.delete(id);
       const live = latestMoves.filter((m) => !m.cancelled && m.id !== id).sort((a, b) => a.at - b.at);
+      const gone = latestMoves.find((m) => m.id === id);
       const batch = fs.writeBatch(db);
       latestMoves.filter((m) => m.revealBy === id && m.id !== id).forEach((m) => {
         const next = live.find((x) => x.at >= m.at && x.id !== m.id);
         batch.update(fs.doc(db, "moves", m.id), { revealBy: next ? next.id : null });
       });
+      // moves that followed it now follow the move before it
+      const before = gone ? live.filter((x) => x.at <= gone.at).pop() : null;
+      latestMoves.filter((m) => m.prevId === id).forEach((m) =>
+        batch.update(fs.doc(db, "moves", m.id), { prevId: before ? before.id : null }));
       batch.delete(fs.doc(db, "secrets", id));
       batch.delete(fs.doc(db, "moves", id));
       await batch.commit();
@@ -380,10 +419,21 @@ async function firebaseStore() {
       const all = snap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
         .sort((a, b) => toDate(a.at) - toDate(b.at));
       const legacy = all.filter((m) => !("cancelled" in m));
-      if (!legacy.length) return 0;
+      const live = all.filter((m) => m.cancelled !== true);
+      const prevOf = (m) => {
+        const before = live.filter((x) => x !== m && toDate(x.at) <= toDate(m.at));
+        return before.length ? before[before.length - 1].id : null;
+      };
+      // Moves saved before steal-back tracking: record which move each one followed.
+      const noPrev = all.filter((m) => "cancelled" in m && !("prevId" in m));
+      for (let i = 0; i < noPrev.length; i += 400) {
+        const batch = fs.writeBatch(db);
+        noPrev.slice(i, i + 400).forEach((m) => batch.update(m.ref, { prevId: prevOf(m) }));
+        await batch.commit();
+      }
+      if (!legacy.length) return noPrev.length;
       let names = new Map();
       try { names = new Map((await this.listMembers()).map((p) => [p.id, p.name])); } catch {}
-      const live = all.filter((m) => m.cancelled !== true);
       for (let i = 0; i < legacy.length; i += 200) {
         const batch = fs.writeBatch(db);
         legacy.slice(i, i + 200).forEach((m) => {
@@ -395,6 +445,7 @@ async function firebaseStore() {
           Object.assign(pubPatch, {
             cancelled: false,
             revealBy: next ? next.id : null, // already-visible moves stay visible
+            prevId: prevOf(m),
             photo: !!m.photo,
             ...(!m.createdAt && { createdAt: m.at }),
           });
@@ -402,7 +453,7 @@ async function firebaseStore() {
         });
         await batch.commit();
       }
-      return legacy.length;
+      return legacy.length + noPrev.length;
     },
   };
 }
@@ -458,12 +509,12 @@ function demoStore() {
     async addMove(m) {
       const { photoData, ...rest } = withThieves(m);
       const mid = id();
-      const { revealPrevId, selfReveal } = planReveal(data.moves, m.at);
+      const { revealPrevId, selfReveal, prevId } = planReveal(data.moves, m.at);
       if (photoData) await this.setPhoto(mid, photoData);
       if (revealPrevId) data.moves = data.moves.map((x) => (x.id === revealPrevId ? { ...x, revealBy: mid } : x));
       data.moves.push({
         ...rest, photo: !!photoData, id: mid, createdBy: "demo-user", createdByName: "You", createdAt: new Date(),
-        revealBy: selfReveal ? mid : null, cancelled: false,
+        revealBy: selfReveal ? mid : null, cancelled: false, prevId,
       });
       save();
       return mid;
@@ -475,7 +526,10 @@ function demoStore() {
     },
     async deleteMove(mid) {
       const live = data.moves.filter((m) => !m.cancelled && m.id !== mid).sort((a, b) => a.at - b.at);
+      const gone = data.moves.find((m) => m.id === mid);
+      const before = gone ? live.filter((x) => x.at <= gone.at).pop() : null;
       data.moves = data.moves.filter((m) => m.id !== mid).map((m) => {
+        if (m.prevId === mid) m = { ...m, prevId: before ? before.id : null };
         if (m.revealBy !== mid) return m;
         const next = live.find((x) => x.at >= m.at && x.id !== m.id);
         return { ...m, revealBy: next ? next.id : null };
@@ -563,7 +617,7 @@ function demoStore() {
         ...(deleted && { cancelledAt: new Date(now - ago + 40 * 60e3), cancelledByName: "Jun Park" }),
       }));
       const live = moves.filter((m) => !m.cancelled);
-      live.forEach((m, i) => { m.revealBy = live[i + 1]?.id || null; });
+      live.forEach((m, i) => { m.revealBy = live[i + 1]?.id || null; m.prevId = live[i - 1]?.id || null; });
       data = { households: yards, moves };
       save();
     },

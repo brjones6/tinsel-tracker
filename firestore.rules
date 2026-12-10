@@ -15,14 +15,19 @@ rules_version = '2';
 //  * Each steal is split in two documents with the same ID:
 //      moves/{id}    public: type, time, has-photo flag, deleted flag
 //      secrets/{id}  private: yard, thieves, note, who reported it
-//  * A steal's secret details (and its photo) can be read only 24 HOURS AFTER THE NEXT STEAL
+//  * A steal's secret details (and its photo) can be read only 6 HOURS AFTER THE NEXT STEAL
 //    was logged (moves/{id}.revealBy points to that next steal), as long as that next steal
 //    hasn't been deleted. The person who logged a steal can always see their own.
 //    After the game ends, everything is readable.
-//  * Players can't erase steals. They can "delete" their own steal only within 24 hours of
-//    logging it; it stays in the history as a public "deleted steal" with their name on it.
-//    Deleting a steal also cancels the 24-hour reveal it started, so a fake steal that is
+//  * Players can't erase steals. They can "delete" their own steal only within 6 hours of
+//    logging it (never after its reveal could have happened); it stays in the history as a public "deleted steal" with their name on it.
+//    Deleting a steal also cancels the 6-hour reveal it started, so a fake steal that is
 //    deleted never reveals anything.
+//
+// No instant steal-backs:
+//  * Every move records `prevId`, the move before it. If you logged the steal that put Tinsel in
+//    your yard and Tinsel is then stolen from you, you can't log the very next steal on the same
+//    day (US Eastern). After midnight, or once someone else steals Tinsel, you're clear.
 
 service cloud.firestore {
   match /databases/{db}/documents {
@@ -32,7 +37,13 @@ service cloud.firestore {
     function gameEnd() { return timestamp.value(1798293600000); }
     // How long after the next steal a steal's details stay hidden.
     // Change together with REVEAL_DELAY_HOURS in js/store.js.
-    function revealDelay() { return duration.value(24, 'h'); }
+    function revealDelay() { return duration.value(6, 'h'); }
+    // Calendar day in US Eastern Standard Time (UTC-5; the game runs in December, so no DST).
+    // Change together with DAY_OFFSET_HOURS in js/store.js.
+    function easternDay(t) {
+      let ms = t.toMillis() - 18000000;
+      return ms - ms % 86400000;
+    }
 
     function signedIn() { return request.auth != null; }
     function isMember() {
@@ -55,7 +66,7 @@ service cloud.firestore {
       return by is string && exists(moveRef(by))
         && get(moveRef(by)).data.get('cancelled', false) == false;
     }
-    // A steal's details are public once the steal that came after it is 24 hours old.
+    // A steal's details are public once the steal that came after it is 6 hours old.
     function revealed(id) {
       let m = get(moveRef(id)).data;
       let by = m.get('revealBy', null);
@@ -104,20 +115,39 @@ service cloud.firestore {
     // ---------------------------------------------------------------- moves (public part)
     function validNewMove(id) {
       let d = request.resource.data;
-      return d.keys().hasOnly(['type', 'at', 'photo', 'createdAt', 'revealBy', 'cancelled'])
-        && d.keys().hasAll(['type', 'at', 'photo', 'createdAt', 'revealBy', 'cancelled'])
+      return d.keys().hasOnly(['type', 'at', 'photo', 'createdAt', 'revealBy', 'cancelled', 'prevId'])
+        && d.keys().hasAll(['type', 'at', 'photo', 'createdAt', 'revealBy', 'cancelled', 'prevId'])
         && d.type in ['start', 'steal']
         && d.at is timestamp
         && d.at <= request.time + duration.value(15, 'm')   // no future-dated steals
         && d.createdAt == request.time                       // report time is set by the server
         && d.photo is bool
         && d.cancelled == false
-        // null = this is the newest steal; its own id = a back-dated entry, revealed 24 h after logging
+        // null = this is the newest steal; its own id = a back-dated entry, revealed 6 h after logging
         && (d.revealBy == null || d.revealBy == id)
         // the private half must be written in the same batch, by this player
-        && getAfter(secretRef(id)).data.createdBy == request.auth.uid;
+        && getAfter(secretRef(id)).data.createdBy == request.auth.uid
+        // only the very first starting yard has no move before it
+        && ((d.prevId == null && d.type == 'start') || (d.prevId is string && linkedPrev(id, d)))
+        && (d.type != 'steal' || notStealBack(d));
     }
-    // Logging a steal starts the 24-hour clock on the steal before it.
+    // `prevId` must be the move this one follows: the one whose countdown it starts
+    // (or, for a back-dated entry, any live move).
+    function linkedPrev(id, d) {
+      let p = getAfter(moveRef(d.prevId)).data;
+      return p.get('cancelled', false) == false
+        && (p.get('revealBy', null) == id || d.revealBy == id || !('cancelled' in p));
+    }
+    // Tinsel was just stolen from a yard whose steal YOU logged → you can't take the very next
+    // steal until the day rolls over at midnight.
+    function notStealBack(d) {
+      let n = get(moveRef(d.prevId)).data;
+      let p = n.get('prevId', null);
+      return n.get('type', 'start') != 'steal' || p == null || !exists(secretRef(p))
+        || get(secretRef(p)).data.createdBy != request.auth.uid
+        || easternDay(d.at) != easternDay(n.at);
+    }
+    // Logging a steal starts the 6-hour clock on the steal before it.
     function startReveal() {
       let by = request.resource.data.revealBy;
       return gameOpen()
@@ -127,7 +157,7 @@ service cloud.firestore {
         && by is string && !exists(moveRef(by)) && existsAfter(moveRef(by))
         && getAfter(moveRef(by)).data.at >= resource.data.at;
     }
-    // A player can "delete" (withdraw) their own steal within 24 hours of logging it.
+    // A player can "delete" (withdraw) their own steal within 6 hours of logging it.
     function withdrawOwn(id) {
       let d = request.resource.data;
       return gameOpen()

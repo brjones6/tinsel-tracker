@@ -1,5 +1,5 @@
 import { GAME } from "./config.js";
-import { createStore, isDemo, revealTime } from "./store.js";
+import { createStore, isDemo, revealTime, REVEAL_DELAY_HOURS } from "./store.js";
 import { compressImage, fillPhotos, wirePhotoClicks } from "./photos.js";
 import { thievesOf, hasTags, fmtNames, nameIndex, normKey, splitNames, dedupe, cleanName } from "./names.js";
 import { createTagInput } from "./tags.js";
@@ -61,7 +61,7 @@ function gate(html) {
 function start() {
   $("#admin").hidden = false;
   store.migrateLegacy()
-    .then((n) => n && toast(`Upgraded ${n} older move${n === 1 ? "" : "s"} to the new secret storage`))
+    .then((n) => n && toast(`Updated ${n} older move${n === 1 ? "" : "s"} for the new rules`))
     .catch((e) => toast("Couldn't upgrade older moves: " + errMsg(e)));
   $("#whoami").innerHTML = store.mode === "firebase"
     ? `Signed in as <b>${esc(store.member?.name)}</b> (admin) · Player ID <code>${esc(store.uid)}</code>` : "";
@@ -117,7 +117,7 @@ function statusOf(m) {
   if (Date.now() >= END.getTime()) return { cls: "st-pub", text: "Public (game over)" };
   if (m.legacy) return { cls: "", text: "Older entry (upgrading…)" };
   const t = revealTime(m, new Map(state.moves.map((x) => [x.id, x])));
-  if (!t) return { cls: "st-hid", text: "🤫 Hidden until the next steal + 24h" };
+  if (!t) return { cls: "st-hid", text: `🤫 Hidden until the next steal + ${REVEAL_DELAY_HOURS}h` };
   if (t > new Date()) return { cls: "st-hid", text: `🤫 Hidden until ${fmtStamp(t)}` };
   return { cls: "st-pub", text: "Public" };
 }
